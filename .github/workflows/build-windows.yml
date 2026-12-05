@@ -1,0 +1,81 @@
+name: Build Windows App
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pyinstaller
+
+      - name: Run unit tests
+        shell: pwsh
+        run: pytest -v
+
+      - name: Download MediaPipe models
+        shell: pwsh
+        run: python scripts/download_models.py
+
+      - name: Generate Windows app icon (.ico)
+        shell: pwsh
+        run: python scripts/make_icon.py
+
+      - name: Build standalone Windows executable with PyInstaller
+        shell: pwsh
+        run: |
+          $IconArgs = @()
+          if (Test-Path "resources\AppIcon.ico") {
+              $IconArgs = @("--icon", "resources\AppIcon.ico")
+          }
+          python -m PyInstaller `
+            --noconfirm `
+            --clean `
+            --windowed `
+            --name HairGuard `
+            @IconArgs `
+            --add-data "models;models" `
+            --add-data "resources;resources" `
+            --collect-data mediapipe `
+            hairguard\app.py
+
+      - name: Package HairGuard-Windows.zip
+        shell: pwsh
+        run: Compress-Archive -Path "dist\HairGuard" -DestinationPath "HairGuard-Windows.zip" -Force
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HairGuard-Windows
+          path: HairGuard-Windows.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: HairGuard-Windows.zip
+          generate_release_notes: true

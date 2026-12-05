@@ -17,18 +17,8 @@ $Pip = ".venv\Scripts\pip.exe"
 # Ensure MediaPipe models are downloaded before bundling
 & $Python scripts\download_models.py
 
-# Generate Windows .ico from resources\AppIcon.svg if Pillow/Qt is available (optional)
-& $Python -c @"
-from pathlib import Path
-from PySide6.QtGui import QGuiApplication, QIcon
-import sys
-app = QGuiApplication(sys.argv)
-svg = Path('resources/AppIcon.svg')
-ico = Path('resources/AppIcon.ico')
-if svg.is_file():
-    pm = QIcon(str(svg)).pixmap(256, 256)
-    pm.save(str(ico), 'ICO')
-"@
+# Generate Windows .ico from resources\AppIcon.svg
+& $Python scripts\make_icon.py
 
 $IconArgs = @()
 if (Test-Path "resources\AppIcon.ico") {

@@ -4,6 +4,9 @@
 
 $ErrorActionPreference = "Stop"
 
+# Stop any running HairGuard tray instance so dist\HairGuard\HairGuard.exe is not locked
+Get-Process -Name "HairGuard" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
 $Python = ".venv\Scripts\python.exe"
 $Pip = ".venv\Scripts\pip.exe"
 

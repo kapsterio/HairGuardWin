@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import logging
 import sys
 import threading
 import time
@@ -33,8 +32,6 @@ from .screenshot_service import PullScreenshotService
 from .settings import DetectionSettings
 from .state_machine import DetectionStateMachine, GuardState
 
-logger = logging.getLogger(__name__)
-
 
 def _qimage_to_rgb_array(qimg: QImage) -> np.ndarray:
     """Convert any QImage into a detached contiguous (H, W, 3) uint8 RGB array."""
@@ -50,11 +47,10 @@ class CameraController(QObject):
     """Owns webcam capture and runs `PoseAnalyzer` + `DetectionStateMachine`
     on a dedicated worker thread.
 
-    On Windows, prefers `PySide6.QtMultimedia.QCamera` (which uses the native
-    Windows Media Foundation / Camera FrameServer stack, matching the built-in
-    Windows Camera app and VM virtual webcams like Parallels FaceTime Camera),
-    with automatic fallback to `cv2.VideoCapture` (`MSMF` -> `DSHOW` MJPG ->
-    `DSHOW` native) verified to deliver non-black frames.
+    On Windows, prefers `PySide6.QtMultimedia.QCamera` (native Windows Media
+    Foundation / Camera FrameServer), with automatic fallback to
+    `cv2.VideoCapture` (`MSMF` -> `DSHOW` MJPG -> `DSHOW` native) verified to
+    deliver non-black frames.
 
     Low-CPU invariants (matching macOS HairGuard):
     - Camera stays closed when neither monitoring nor preview is active.
@@ -200,22 +196,16 @@ class CameraController(QObject):
 
     def _start_qt_camera(self) -> None:
         if not HAS_QT_MULTIMEDIA or self._qt_session is None:
-            self._fallback_to_opencv("QtMultimedia unavailable")
+            self._fallback_to_opencv()
             return
 
         devices = QMediaDevices.videoInputs()
-        logger.info(
-            "QtMultimedia found %d camera device(s): %s",
-            len(devices),
-            [d.description() for d in devices],
-        )
         if not devices:
-            self._fallback_to_opencv("QtMultimedia found no video inputs")
+            self._fallback_to_opencv()
             return
 
         default_dev = QMediaDevices.defaultVideoInput()
         chosen = default_dev if not default_dev.isNull() else devices[0]
-        logger.info("Starting QtMultimedia QCamera on device: %s", chosen.description())
 
         self._qt_received_nonblack = False
         camera = QCamera(chosen, self)
@@ -241,8 +231,7 @@ class CameraController(QObject):
             except Exception:
                 pass
 
-    def _fallback_to_opencv(self, reason: str) -> None:
-        logger.warning("Switching from QtMultimedia to OpenCV capture (%s).", reason)
+    def _fallback_to_opencv(self) -> None:
         self._stop_qt_camera()
         with self._lock:
             self._use_qt_camera = False
@@ -252,11 +241,10 @@ class CameraController(QObject):
     @Slot()
     def _on_qt_camera_watchdog(self) -> None:
         if self._qt_camera is not None and not self._qt_received_nonblack:
-            self._fallback_to_opencv("QCamera produced no non-black frames within timeout")
+            self._fallback_to_opencv()
 
-    def _on_qt_camera_error(self, error, error_string: str) -> None:
-        logger.warning("QCamera error (%s): %s", error, error_string)
-        self._fallback_to_opencv(f"QCamera error: {error_string}")
+    def _on_qt_camera_error(self, _error, _error_string: str) -> None:
+        self._fallback_to_opencv()
 
     def _on_qt_video_frame(self, video_frame: QVideoFrame) -> None:
         with self._lock:
@@ -294,17 +282,10 @@ class CameraController(QObject):
             probe_rgb = _qimage_to_rgb_array(qimg)
             max_px = int(probe_rgb.max()) if probe_rgb.size > 0 else 0
             if max_px == 0:
-                # Still warming up (e.g. Mac FaceTime green LED powering on); wait for real pixels.
                 return
             self._qt_received_nonblack = True
             if self._qt_watchdog is not None:
                 self._qt_watchdog.stop()
-            logger.info(
-                "QtMultimedia first live frame received: %dx%d (max_pixel=%d)",
-                qimg.width(),
-                qimg.height(),
-                max_px,
-            )
             if self._camera_denied:
                 self._camera_denied = False
                 self.camera_error_changed.emit(False, "")
@@ -357,44 +338,33 @@ class CameraController(QObject):
     @staticmethod
     def _probe_capture(cap: cv2.VideoCapture, attempts: int = 25) -> np.ndarray | None:
         """Verify the opened capture device delivers a non-empty, non-black frame."""
-        saw_black_frame = False
         for _ in range(attempts):
             ok, frame = cap.read()
-            if ok and frame is not None and frame.size > 0:
-                if int(frame.max()) > 0:
-                    return frame
-                saw_black_frame = True
+            if ok and frame is not None and frame.size > 0 and int(frame.max()) > 0:
+                return frame
             time.sleep(0.06)
-        if saw_black_frame:
-            logger.warning("Capture device returned only all-zero black frames during probe.")
         return None
 
     def _open_camera_opencv(self) -> tuple[cv2.VideoCapture, np.ndarray] | None:
         backends = (
             [
-                (cv2.CAP_MSMF, "MSMF"),
-                (cv2.CAP_DSHOW, "DSHOW"),
-                (cv2.CAP_ANY, "ANY"),
+                cv2.CAP_MSMF,
+                cv2.CAP_DSHOW,
+                cv2.CAP_ANY,
             ]
             if sys.platform == "win32"
-            else [(cv2.CAP_ANY, "ANY")]
+            else [cv2.CAP_ANY]
         )
         device_indices = (0, 1) if sys.platform == "win32" else (0,)
         mjpg_fourcc = cv2.VideoWriter_fourcc(*"MJPG")
 
         for index in device_indices:
-            for backend, backend_name in backends:
-                modes = ("mjpg_640", "640", "native") if backend_name == "DSHOW" else ("640", "native")
+            for backend in backends:
+                modes = ("mjpg_640", "640", "native") if backend == cv2.CAP_DSHOW else ("640", "native")
                 for mode in modes:
                     try:
                         cap = cv2.VideoCapture(index, backend)
-                    except Exception as exc:
-                        logger.debug(
-                            "VideoCapture(index=%s, backend=%s) raised: %s",
-                            index,
-                            backend_name,
-                            exc,
-                        )
+                    except Exception:
                         break
 
                     if not cap.isOpened():
@@ -414,22 +384,8 @@ class CameraController(QObject):
 
                     first_frame = self._probe_capture(cap)
                     if first_frame is not None:
-                        logger.info(
-                            "Opened OpenCV camera index=%s backend=%s mode=%s shape=%s max_px=%d",
-                            index,
-                            backend_name,
-                            mode,
-                            first_frame.shape,
-                            int(first_frame.max()),
-                        )
                         return cap, first_frame
 
-                    logger.warning(
-                        "OpenCV camera index=%s backend=%s (%s) produced no live frames.",
-                        index,
-                        backend_name,
-                        mode,
-                    )
                     cap.release()
         return None
 
@@ -556,9 +512,7 @@ class CameraController(QObject):
                             self._camera_denied = True
                             self.camera_error_changed.emit(
                                 True,
-                                "无法读取摄像头画面（摄像头未就绪、被其他应用占用或权限受限）。\n"
-                                "1. 请先关闭 Windows「相机」等正在占用摄像头的应用；\n"
-                                "2. 检查 Windows「设置 > 隐私和安全性 > 摄像头 > 允许桌面应用访问摄像头」是否开启。",
+                                "无法打开摄像头，请检查摄像头连接或 Windows 隐私设置中的摄像头权限。",
                             )
                         self._wakeup.wait(timeout=2.0)
                         self._wakeup.clear()
@@ -585,18 +539,13 @@ class CameraController(QObject):
                 if not ok or bgr_frame is None or bgr_frame.size == 0 or int(bgr_frame.max()) == 0:
                     consecutive_read_failures += 1
                     if consecutive_read_failures >= 15:
-                        logger.warning(
-                            "OpenCV camera read failed or stayed black (%d); reopening device.",
-                            consecutive_read_failures,
-                        )
                         cap.release()
                         cap = None
                         if not self._camera_denied:
                             self._camera_denied = True
                             self.camera_error_changed.emit(
                                 True,
-                                "摄像头画面全黑或读取中断，正在尝试重新连接…\n"
-                                "请确认未同时打开 Windows「相机」应用占用摄像头。",
+                                "摄像头画面全黑或读取中断，正在尝试重新连接…",
                             )
                     self._wakeup.wait(timeout=0.1)
                     self._wakeup.clear()

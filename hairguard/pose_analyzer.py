@@ -9,7 +9,9 @@ Coordinate convention:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import logging
+import time
 from typing import Sequence
 
 import numpy as np
@@ -22,10 +24,14 @@ logger = logging.getLogger(__name__)
 
 # MediaPipe Selfie Multiclass 256x256 class index for hair.
 HAIR_CLASS_INDEX = 1
+# Max long-edge dimension fed into the 256x256 hair segmenter so MediaPipe does
+# not upsample its 256x256 confidence mask back to full webcam resolution.
+HAIR_SEGMENTER_MAX_DIM = 256
 
 
-def _make_overlay_lut(is_pulling: bool) -> np.ndarray:
-    """Build a (256, 4) uint8 RGBA lookup table for hair mask rendering."""
+@lru_cache(maxsize=16)
+def _get_overlay_lut(is_pulling: bool, pixel_threshold: int) -> np.ndarray:
+    """Build and cache a (256, 4) uint8 RGBA lookup table with threshold baked in."""
     max_alpha = 150 if is_pulling else 120
     # Orange (255, 130, 0) when idle, red (255, 45, 45) when pulling.
     r_val = 255
@@ -39,11 +45,10 @@ def _make_overlay_lut(is_pulling: bool) -> np.ndarray:
     lut[:, 1] = g_val
     lut[:, 2] = b_val
     lut[:, 3] = alpha.astype(np.uint8)
+    if pixel_threshold > 0:
+        cutoff = min(256, int(pixel_threshold))
+        lut[:cutoff] = 0
     return lut
-
-
-_IDLE_LUT = _make_overlay_lut(is_pulling=False)
-_PULLING_LUT = _make_overlay_lut(is_pulling=True)
 
 
 @dataclass(frozen=True)
@@ -117,12 +122,8 @@ class HairMask:
 
     def make_overlay_rgba(self, is_pulling: bool) -> np.ndarray:
         """Return a contiguous (H, W, 4) uint8 straight-alpha RGBA overlay image."""
-        lut = _PULLING_LUT if is_pulling else _IDLE_LUT
-        rgba = lut[self.values]
-        if self.pixel_threshold > 0:
-            rgba = rgba.copy()
-            rgba[self.values < self.pixel_threshold] = 0
-        return np.ascontiguousarray(rgba)
+        lut = _get_overlay_lut(is_pulling, self.pixel_threshold)
+        return np.ascontiguousarray(lut[self.values])
 
 
 @dataclass(frozen=True)
@@ -180,8 +181,10 @@ class PoseAnalyzer:
 
     def __init__(self) -> None:
         self._mp = None
+        self._cv2 = None
         self._hand_landmarker = None
         self._hair_segmenter = None
+        self._last_timestamp_ms: int = 0
         self.missing_models: list[str] = []
         self._init_models()
 
@@ -199,6 +202,12 @@ class PoseAnalyzer:
             return
 
         self._mp = mp
+        try:
+            import cv2
+
+            self._cv2 = cv2
+        except Exception:  # pragma: no cover - optional in headless test envs
+            self._cv2 = None
 
         hand_path = locate_model(HAND_LANDMARKER_FILENAME)
         if hand_path is None:
@@ -207,7 +216,7 @@ class PoseAnalyzer:
         else:
             hand_options = mp_vision.HandLandmarkerOptions(
                 base_options=mp_python.BaseOptions(model_asset_path=str(hand_path)),
-                running_mode=mp_vision.RunningMode.IMAGE,
+                running_mode=mp_vision.RunningMode.VIDEO,
                 num_hands=1,
                 min_hand_detection_confidence=0.35,
                 min_hand_presence_confidence=0.35,
@@ -228,11 +237,19 @@ class PoseAnalyzer:
             )
             self._hair_segmenter = mp_vision.ImageSegmenter.create_from_options(hair_options)
 
+    def _next_timestamp_ms(self, timestamp_ms: int | None) -> int:
+        ts_ms = int(time.monotonic() * 1000) if timestamp_ms is None else int(timestamp_ms)
+        if ts_ms <= self._last_timestamp_ms:
+            ts_ms = self._last_timestamp_ms + 1
+        self._last_timestamp_ms = ts_ms
+        return ts_ms
+
     def analyze(
         self,
         rgb_frame: np.ndarray,
         always_segment_hair: bool = True,
         settings: DetectionSettings | None = None,
+        timestamp_ms: int | None = None,
     ) -> AnalysisResult:
         active_settings = settings or DetectionSettings.preset(Sensitivity.MEDIUM)
         if self._mp is None or self._hand_landmarker is None:
@@ -243,9 +260,10 @@ class PoseAnalyzer:
             )
 
         mp_image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb_frame)
+        ts_ms = self._next_timestamp_ms(timestamp_ms)
 
         try:
-            hand_result = self._hand_landmarker.detect(mp_image)
+            hand_result = self._hand_landmarker.detect_for_video(mp_image, ts_ms)
         except Exception as exc:
             logger.debug("Hand detection failed: %s", exc)
             return AnalysisResult(
@@ -257,7 +275,7 @@ class PoseAnalyzer:
         hands = self._extract_hands(hand_result.hand_landmarks)
 
         if always_segment_hair:
-            hair_mask = self._segment_hair(mp_image, active_settings)
+            hair_mask = self._segment_hair(rgb_frame, mp_image, active_settings)
             geometry = FrameGeometry(hair_mask=hair_mask, hands=hands)
             return AnalysisResult(
                 zone=classify_zone(geometry),
@@ -269,7 +287,7 @@ class PoseAnalyzer:
         if not hands:
             return AnalysisResult(zone=HandZone.NONE, has_hands=False, geometry=None)
 
-        raw_mask = self._segment_hair_raw(mp_image)
+        raw_mask = self._segment_hair_raw(rgb_frame, mp_image)
         if raw_mask is None:
             return AnalysisResult(zone=HandZone.NONE, has_hands=True, geometry=None)
 
@@ -277,7 +295,7 @@ class PoseAnalyzer:
             return AnalysisResult(zone=HandZone.NONE, has_hands=True, geometry=None)
 
         hair_mask = HairMask(
-            values=raw_mask.copy(),
+            values=raw_mask,
             pixel_threshold=active_settings.hair_pixel_threshold,
             hit_radius=active_settings.hair_hit_radius,
             min_neighborhood_hits=active_settings.hair_min_neighborhood_hits,
@@ -289,7 +307,9 @@ class PoseAnalyzer:
         )
 
     def reset(self) -> None:
-        """Stateless per-frame IMAGE mode; nothing to clear."""
+        """Preserve monotonic VIDEO timestamps across pause/resume; tracker
+        automatically re-detects if the hand is no longer in the prior ROI.
+        """
 
     def close(self) -> None:
         if self._hand_landmarker is not None:
@@ -299,11 +319,32 @@ class PoseAnalyzer:
             self._hair_segmenter.close()
             self._hair_segmenter = None
 
-    def _segment_hair_raw(self, mp_image) -> np.ndarray | None:
+    def _prepare_hair_mp_image(self, rgb_frame: np.ndarray, fallback_mp_image):
+        """Downscale frames larger than HAIR_SEGMENTER_MAX_DIM before segmentation
+        so MediaPipe outputs a compact ~256px mask instead of upsampling to full res.
+        """
+        if self._cv2 is None or self._mp is None:
+            return fallback_mp_image
+        h, w = rgb_frame.shape[:2]
+        long_edge = max(h, w)
+        if long_edge <= HAIR_SEGMENTER_MAX_DIM:
+            return fallback_mp_image
+        scale = HAIR_SEGMENTER_MAX_DIM / float(long_edge)
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        small_rgb = self._cv2.resize(
+            rgb_frame,
+            (new_w, new_h),
+            interpolation=self._cv2.INTER_AREA,
+        )
+        return self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=small_rgb)
+
+    def _segment_hair_raw(self, rgb_frame: np.ndarray, fallback_mp_image) -> np.ndarray | None:
         if self._hair_segmenter is None:
             return None
+        seg_input = self._prepare_hair_mp_image(rgb_frame, fallback_mp_image)
         try:
-            seg_result = self._hair_segmenter.segment(mp_image)
+            seg_result = self._hair_segmenter.segment(seg_input)
         except Exception as exc:
             logger.debug("Hair segmentation failed: %s", exc)
             return None
@@ -315,14 +356,19 @@ class PoseAnalyzer:
         hair_float = masks[HAIR_CLASS_INDEX].numpy_view()
         if hair_float.ndim == 3:
             hair_float = hair_float[:, :, 0]
-        return np.clip(hair_float * 255.0, 0.0, 255.0).astype(np.uint8)
+        return np.ascontiguousarray(np.clip(hair_float * 255.0, 0.0, 255.0).astype(np.uint8))
 
-    def _segment_hair(self, mp_image, settings: DetectionSettings) -> HairMask | None:
-        raw_mask = self._segment_hair_raw(mp_image)
+    def _segment_hair(
+        self,
+        rgb_frame: np.ndarray,
+        fallback_mp_image,
+        settings: DetectionSettings,
+    ) -> HairMask | None:
+        raw_mask = self._segment_hair_raw(rgb_frame, fallback_mp_image)
         if raw_mask is None:
             return None
         return HairMask(
-            values=np.ascontiguousarray(raw_mask),
+            values=raw_mask,
             pixel_threshold=settings.hair_pixel_threshold,
             hit_radius=settings.hair_hit_radius,
             min_neighborhood_hits=settings.hair_min_neighborhood_hits,

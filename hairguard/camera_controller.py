@@ -194,6 +194,34 @@ class CameraController(QObject):
         else:
             self._stop_qt_camera()
 
+    @staticmethod
+    def _select_best_camera_format(device):
+        """Pick a video format near 640x480 at >=15 FPS to avoid decoding 1080p streams."""
+        try:
+            formats = device.videoFormats()
+        except Exception:
+            return None
+        if not formats:
+            return None
+
+        best_fmt = None
+        best_score: tuple[int, int, int, float] | None = None
+        for fmt in formats:
+            res = fmt.resolution()
+            w, h = res.width(), res.height()
+            if w <= 0 or h <= 0:
+                continue
+            max_fps = float(fmt.maxFrameRate())
+            fps_penalty = 0 if max_fps >= 15.0 else 1
+            range_penalty = 0 if 480 <= w <= 800 else 1
+            size_dist = abs(w - 640) + abs(h - 480)
+            fps_dist = abs(max_fps - 30.0)
+            score = (fps_penalty, range_penalty, size_dist, fps_dist)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_fmt = fmt
+        return best_fmt
+
     def _start_qt_camera(self) -> None:
         if not HAS_QT_MULTIMEDIA or self._qt_session is None:
             self._fallback_to_opencv()
@@ -209,6 +237,12 @@ class CameraController(QObject):
 
         self._qt_received_nonblack = False
         camera = QCamera(chosen, self)
+        best_fmt = self._select_best_camera_format(chosen)
+        if best_fmt is not None:
+            try:
+                camera.setCameraFormat(best_fmt)
+            except Exception:
+                pass
         camera.errorOccurred.connect(self._on_qt_camera_error)
         self._qt_session.setCamera(camera)
         self._qt_camera = camera
@@ -275,11 +309,16 @@ class CameraController(QObject):
         if qimg.isNull():
             return
 
-        if qimg.width() > 960:
-            qimg = qimg.scaledToWidth(640, Qt.TransformationMode.SmoothTransformation)
-
+        # Only downscale for analysis/probe frames (FastTransformation); preview is
+        # scaled directly by CameraWidget.paintEvent to avoid double-scaling at 30 FPS.
+        analysis_qimg: QImage | None = None
         if not self._qt_received_nonblack:
-            probe_rgb = _qimage_to_rgb_array(qimg)
+            analysis_qimg = (
+                qimg.scaledToWidth(640, Qt.TransformationMode.FastTransformation)
+                if qimg.width() > 960
+                else qimg
+            )
+            probe_rgb = _qimage_to_rgb_array(analysis_qimg)
             max_px = int(probe_rgb.max()) if probe_rgb.size > 0 else 0
             if max_px == 0:
                 return
@@ -301,7 +340,16 @@ class CameraController(QObject):
             self.frame_ready.emit(qimg)
 
         if want_analysis:
-            rgb_frame = probe_rgb if probe_rgb is not None else _qimage_to_rgb_array(qimg)
+            if probe_rgb is not None:
+                rgb_frame = probe_rgb
+            else:
+                if analysis_qimg is None:
+                    analysis_qimg = (
+                        qimg.scaledToWidth(640, Qt.TransformationMode.FastTransformation)
+                        if qimg.width() > 960
+                        else qimg
+                    )
+                rgb_frame = _qimage_to_rgb_array(analysis_qimg)
             self._last_qt_analysis_submit = now
             with self._lock:
                 self._pending_qt_rgb_frame = (rgb_frame, preview)
@@ -401,6 +449,7 @@ class CameraController(QObject):
             rgb_frame,
             always_segment_hair=preview,
             settings=self.state_machine.settings,
+            timestamp_ms=int(now * 1000),
         )
         if result.has_hands:
             with self._lock:

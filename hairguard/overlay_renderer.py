@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 
 from .pose_analyzer import FrameGeometry, HairMask
 from .state_machine import GuardState
@@ -39,8 +39,42 @@ def _map_point(point: tuple[float, float], fitted: QRectF) -> QPointF:
     )
 
 
-def _tip_color(point: tuple[float, float], hair_mask: HairMask | None) -> QColor:
-    if hair_mask is not None and hair_mask.is_in_hair_zone(point):
+def build_hair_mask_pixmap(hair_mask: HairMask, is_pulling: bool) -> QPixmap:
+    """Convert a HairMask into a QPixmap suitable for repeated 30 FPS painting."""
+    rgba = hair_mask.make_overlay_rgba(is_pulling=is_pulling)
+    h, w, _ = rgba.shape
+    mask_image = QImage(
+        rgba.data,
+        w,
+        h,
+        w * 4,
+        QImage.Format.Format_RGBA8888,
+    )
+    return QPixmap.fromImage(mask_image)
+
+
+def compute_hair_hit_tips(geometry: FrameGeometry) -> frozenset[tuple[float, float]]:
+    """Precompute which fingertip coordinates currently intersect the hair mask."""
+    if geometry.hair_mask is None or not geometry.hands:
+        return frozenset()
+    hits: set[tuple[float, float]] = set()
+    for hand in geometry.hands:
+        for tip in hand.fingertips:
+            if geometry.hair_mask.is_in_hair_zone(tip):
+                hits.add(tip)
+    return frozenset(hits)
+
+
+def _tip_color(
+    point: tuple[float, float],
+    hair_mask: HairMask | None,
+    hit_tips: frozenset[tuple[float, float]] | None = None,
+) -> QColor:
+    if hit_tips is not None:
+        in_hair = point in hit_tips
+    else:
+        in_hair = hair_mask is not None and hair_mask.is_in_hair_zone(point)
+    if in_hair:
         return QColor(255, 59, 48, 230)  # Red when touching hair
     return QColor(52, 199, 89, 230)  # Green otherwise
 
@@ -50,13 +84,17 @@ def draw_detection_overlay(
     geometry: FrameGeometry,
     state: GuardState,
     fitted: QRectF,
+    cached_mask_pixmap: QPixmap | None = None,
+    hit_tips: frozenset[tuple[float, float]] | None = None,
 ) -> None:
     """Draw hair segmentation mask + hand skeleton, fingertips, and wrist into `fitted`."""
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-    if geometry.hair_mask is not None:
+    if cached_mask_pixmap is not None and not cached_mask_pixmap.isNull():
+        painter.drawPixmap(fitted, cached_mask_pixmap, QRectF(cached_mask_pixmap.rect()))
+    elif geometry.hair_mask is not None:
         rgba = geometry.hair_mask.make_overlay_rgba(is_pulling=(state == GuardState.PULLING))
         h, w, _ = rgba.shape
         mask_image = QImage(
@@ -91,7 +129,7 @@ def draw_detection_overlay(
             painter.setPen(Qt.PenStyle.NoPen)
             for idx, joint in enumerate(chain):
                 is_tip = idx == len(chain) - 1
-                color = _tip_color(joint, geometry.hair_mask) if is_tip else joint_color
+                color = _tip_color(joint, geometry.hair_mask, hit_tips) if is_tip else joint_color
                 radius = 6.0 if is_tip else 3.0
                 painter.setBrush(color)
                 painter.drawEllipse(_map_point(joint, fitted), radius, radius)

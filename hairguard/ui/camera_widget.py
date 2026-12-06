@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Slot
-from PySide6.QtGui import QColor, QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ..app_state import AppState
-from ..overlay_renderer import aspect_fit_rect, draw_detection_overlay
-from ..pose_analyzer import FrameGeometry
+from ..overlay_renderer import (
+    aspect_fit_rect,
+    build_hair_mask_pixmap,
+    compute_hair_hit_tips,
+    draw_detection_overlay,
+)
+from ..pose_analyzer import FrameGeometry, HairMask
 from ..state_machine import GuardState
 
 
@@ -24,6 +29,12 @@ class CameraWidget(QWidget):
         self._geometry: FrameGeometry | None = None
         self._guard_state: GuardState = app_state.current_state
         self._missing_models: list[str] = []
+
+        # Cached overlay artifacts rebuilt at analysis cadence (~6 FPS) rather than 30 FPS paintEvent.
+        self._cached_mask_pixmap: QPixmap | None = None
+        self._cached_hair_mask: HairMask | None = None
+        self._cached_is_pulling: bool = False
+        self._cached_hit_tips: frozenset[tuple[float, float]] = frozenset()
 
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setMinimumSize(320, 240)
@@ -57,20 +68,45 @@ class CameraWidget(QWidget):
         app_state.guard_state_changed.connect(self._on_guard_state_changed)
         app_state.camera_error_changed.connect(self._on_camera_error)
 
+    def _sync_mask_cache(self, geometry_changed: bool) -> None:
+        if self._geometry is None:
+            self._cached_mask_pixmap = None
+            self._cached_hair_mask = None
+            self._cached_hit_tips = frozenset()
+            return
+
+        if geometry_changed:
+            self._cached_hit_tips = compute_hair_hit_tips(self._geometry)
+
+        hair_mask = self._geometry.hair_mask
+        is_pulling = self._guard_state == GuardState.PULLING
+        if hair_mask is None:
+            self._cached_mask_pixmap = None
+            self._cached_hair_mask = None
+            return
+
+        if hair_mask is not self._cached_hair_mask or is_pulling != self._cached_is_pulling:
+            self._cached_mask_pixmap = build_hair_mask_pixmap(hair_mask, is_pulling=is_pulling)
+            self._cached_hair_mask = hair_mask
+            self._cached_is_pulling = is_pulling
+
     @Slot(QImage)
     def _on_frame_ready(self, image: QImage) -> None:
         self._frame = image
-        self._refresh_banner()
+        if self._status_banner.isVisible():
+            self._refresh_banner()
         self.update()
 
     @Slot(object)
     def _on_geometry_updated(self, geometry: FrameGeometry | None) -> None:
         self._geometry = geometry
+        self._sync_mask_cache(geometry_changed=True)
         self.update()
 
     @Slot(object)
     def _on_guard_state_changed(self, state: GuardState) -> None:
         self._guard_state = state
+        self._sync_mask_cache(geometry_changed=False)
         self.update()
 
     @Slot(bool, str)
@@ -121,6 +157,8 @@ class CameraWidget(QWidget):
                     geometry=self._geometry,
                     state=self._guard_state,
                     fitted=fitted,
+                    cached_mask_pixmap=self._cached_mask_pixmap,
+                    hit_tips=self._cached_hit_tips,
                 )
 
         painter.end()

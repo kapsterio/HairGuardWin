@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, Slot
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
@@ -57,25 +57,30 @@ class CameraWidget(QWidget):
         app_state.guard_state_changed.connect(self._on_guard_state_changed)
         app_state.camera_error_changed.connect(self._on_camera_error)
 
+    @Slot(QImage)
     def _on_frame_ready(self, image: QImage) -> None:
         self._frame = image
         self._refresh_banner()
         self.update()
 
+    @Slot(object)
     def _on_geometry_updated(self, geometry: FrameGeometry | None) -> None:
         self._geometry = geometry
         self.update()
 
+    @Slot(object)
     def _on_guard_state_changed(self, state: GuardState) -> None:
         self._guard_state = state
         self.update()
 
+    @Slot(bool, str)
     def _on_camera_error(self, denied: bool, message: str) -> None:
         if denied:
             self._frame = None
         self._refresh_banner()
         self.update()
 
+    @Slot(list)
     def _on_models_missing(self, missing: list[str]) -> None:
         self._missing_models = list(missing)
         self._refresh_banner()

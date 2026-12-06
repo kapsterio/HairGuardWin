@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import os
 import sys
 import threading
 import time
 
+# Disable Media Foundation GPU hardware transforms before importing OpenCV;
+# in Windows VMs (Parallels / VMware / VirtualBox / Hyper-V) HW transforms often
+# cause CAP_MSMF to hang or return empty frames.
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+
 import cv2
 import numpy as np
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtGui import QImage
 
 from .alert_manager import AlertManager
@@ -123,12 +130,14 @@ class CameraController(QObject):
         if self._worker.is_alive():
             self._worker.join(timeout=2.0)
 
+    @Slot()
     def _on_pull_alert_main(self) -> None:
         AlertManager.shared().fire_pull_alert()
 
     def _on_pull_ended(self, duration: float) -> None:
         EventLogger.shared().log("pull", duration)
 
+    @Slot(object, object, object)
     def _on_screenshot_main(
         self,
         rgb_frame: np.ndarray,
@@ -140,29 +149,94 @@ class CameraController(QObject):
                 return
         PullScreenshotService.shared().capture(rgb_frame, geometry, state)
 
-    def _open_camera(self) -> cv2.VideoCapture | None:
+    @staticmethod
+    def _probe_capture(cap: cv2.VideoCapture, attempts: int = 8) -> np.ndarray | None:
+        """Verify the opened capture device actually delivers a non-empty frame."""
+        for _ in range(attempts):
+            ok, frame = cap.read()
+            if ok and frame is not None and frame.size > 0:
+                return frame
+            time.sleep(0.05)
+        return None
+
+    def _open_camera(self) -> tuple[cv2.VideoCapture, np.ndarray] | None:
         backends = (
-            [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
+            [
+                (cv2.CAP_DSHOW, "DSHOW"),
+                (cv2.CAP_MSMF, "MSMF"),
+                (cv2.CAP_ANY, "ANY"),
+            ]
             if sys.platform == "win32"
-            else [cv2.CAP_ANY]
+            else [(cv2.CAP_ANY, "ANY")]
         )
-        for backend in backends:
-            cap = cv2.VideoCapture(0, backend)
-            if cap.isOpened():
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-                cap.set(cv2.CAP_PROP_FPS, 30)
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-                return cap
-            cap.release()
+        device_indices = (0, 1) if sys.platform == "win32" else (0,)
+
+        for index in device_indices:
+            for backend, backend_name in backends:
+                # Try preferred 640x480@30 first; if the device opens but rejects
+                # custom resolution/FPS (common on VM virtual webcams), retry with
+                # the camera's native default stream format.
+                for request_640x480 in (True, False):
+                    try:
+                        cap = cv2.VideoCapture(index, backend)
+                    except Exception as exc:
+                        logger.debug(
+                            "VideoCapture(index=%s, backend=%s) raised: %s",
+                            index,
+                            backend_name,
+                            exc,
+                        )
+                        break
+
+                    if not cap.isOpened():
+                        cap.release()
+                        # If opening itself failed for this (index, backend),
+                        # skipping the native-format retry avoids redundant waits.
+                        break
+
+                    if request_640x480:
+                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+                        cap.set(cv2.CAP_PROP_FPS, 30)
+                        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+                    first_frame = self._probe_capture(cap)
+                    if first_frame is not None:
+                        logger.info(
+                            "Opened camera index=%s backend=%s mode=%s shape=%s",
+                            index,
+                            backend_name,
+                            "640x480" if request_640x480 else "native",
+                            first_frame.shape,
+                        )
+                        return cap, first_frame
+
+                    logger.warning(
+                        "Camera index=%s backend=%s (%s) opened but produced no frames.",
+                        index,
+                        backend_name,
+                        "640x480" if request_640x480 else "native",
+                    )
+                    cap.release()
         return None
 
     def _run_loop(self) -> None:
+        com_initialized = False
+        if sys.platform == "win32":
+            try:
+                # COINIT_MULTITHREADED = 0x0
+                hr = ctypes.windll.ole32.CoInitializeEx(None, 0x0)
+                com_initialized = hr in (0, 1)  # S_OK or S_FALSE
+            except Exception:
+                pass
+
         analyzer: PoseAnalyzer | None = None
         cap: cv2.VideoCapture | None = None
+        pending_first_frame: np.ndarray | None = None
         last_analysis_time = 0.0
         last_hand_seen_time = 0.0
         models_notified = False
+        consecutive_read_failures = 0
 
         try:
             while True:
@@ -188,22 +262,27 @@ class CameraController(QObject):
                     if cap is not None:
                         cap.release()
                         cap = None
+                        pending_first_frame = None
                     self._wakeup.wait(timeout=0.5)
                     self._wakeup.clear()
                     continue
 
                 if cap is None:
-                    cap = self._open_camera()
-                    if cap is None:
+                    opened = self._open_camera()
+                    if opened is None:
                         if not self._camera_denied:
                             self._camera_denied = True
                             self.camera_error_changed.emit(
                                 True,
-                                "无法打开摄像头，请检查摄像头连接或 Windows 隐私设置中的摄像头权限。",
+                                "无法打开摄像头或读取画面。\n"
+                                "1. 若在虚拟机中运行，请确认已在虚拟机菜单中将宿主机摄像头连接/共享给 Windows，且 macOS 已授予虚拟机摄像头权限；\n"
+                                "2. 请检查 Windows「设置 > 隐私和安全性 > 摄像头」，确保已开启「摄像头访问权限」及「允许桌面应用访问摄像头」。",
                             )
                         self._wakeup.wait(timeout=2.0)
                         self._wakeup.clear()
                         continue
+                    cap, pending_first_frame = opened
+                    consecutive_read_failures = 0
                     if self._camera_denied:
                         self._camera_denied = False
                         self.camera_error_changed.emit(False, "")
@@ -215,16 +294,43 @@ class CameraController(QObject):
                         self.models_missing.emit(list(analyzer.missing_models))
 
                 loop_start = time.monotonic()
-                ok, bgr_frame = cap.read()
-                if not ok or bgr_frame is None:
-                    logger.warning("Camera frame read failed; reopening device.")
+                if pending_first_frame is not None:
+                    ok, bgr_frame = True, pending_first_frame
+                    pending_first_frame = None
+                else:
+                    ok, bgr_frame = cap.read()
+
+                if not ok or bgr_frame is None or bgr_frame.size == 0:
+                    consecutive_read_failures += 1
+                    logger.warning(
+                        "Camera frame read failed (%d); reopening device.",
+                        consecutive_read_failures,
+                    )
                     cap.release()
                     cap = None
+                    if consecutive_read_failures >= 3 and not self._camera_denied:
+                        self._camera_denied = True
+                        self.camera_error_changed.emit(
+                            True,
+                            "摄像头已连接但无法持续读取画面，正在重试…\n"
+                            "若在虚拟机中运行，请尝试在虚拟机菜单中断开并重新连接摄像头。",
+                        )
                     self._wakeup.wait(timeout=0.5)
                     self._wakeup.clear()
                     continue
 
+                consecutive_read_failures = 0
+                if self._camera_denied:
+                    self._camera_denied = False
+                    self.camera_error_changed.emit(False, "")
+
                 h, w = bgr_frame.shape[:2]
+                if w > 960:
+                    scale = 640.0 / float(w)
+                    new_w = 640
+                    new_h = max(1, int(round(h * scale)))
+                    bgr_frame = cv2.resize(bgr_frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                    h, w = new_h, new_w
                 if self._video_dims != (w, h):
                     self._video_dims = (w, h)
                     self.video_dimensions_changed.emit(w, h)
@@ -295,3 +401,8 @@ class CameraController(QObject):
                 cap.release()
             if analyzer is not None:
                 analyzer.close()
+            if com_initialized and sys.platform == "win32":
+                try:
+                    ctypes.windll.ole32.CoUninitialize()
+                except Exception:
+                    pass

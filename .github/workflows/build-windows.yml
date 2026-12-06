@@ -36,10 +36,6 @@ jobs:
         shell: pwsh
         run: pytest -v
 
-      - name: Download MediaPipe models
-        shell: pwsh
-        run: python scripts/download_models.py
-
       - name: Generate Windows app icon (.ico)
         shell: pwsh
         run: python scripts/make_icon.py

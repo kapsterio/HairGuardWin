@@ -31,10 +31,7 @@ python -m venv .venv
 # 2. 安装依赖
 pip install -r requirements.txt
 
-# 3. 下载官方 MediaPipe 模型到 models\ 目录
-python scripts\download_models.py
-
-# 4. 启动应用
+# 3. 启动应用
 python -m hairguard
 ```
 
@@ -45,7 +42,7 @@ python -m hairguard
 ### 方式一：GitHub Actions 云端自动构建（无需本地 Windows）
 
 仓库已内置 [.github/workflows/build-windows.yml](.github/workflows/build-windows.yml)：
-- 每次推送到 `main` 或在 GitHub Actions 页面手动触发 **Build Windows App**，都会在 `windows-latest` 上自动运行单元测试、下载模型并打包生成 `HairGuard-Windows.zip`（可在 Actions 的 Artifacts 中下载）。
+- 每次推送到 `main` 或在 GitHub Actions 页面手动触发 **Build Windows App**，都会在 `windows-latest` 上自动运行单元测试并打包生成 `HairGuard-Windows.zip`（可在 Actions 的 Artifacts 中下载）。
 - 推送 `v*` 标签（如 `git tag v1.0.0 && git push origin v1.0.0`）会自动创建 GitHub Release 并附带 `HairGuard-Windows.zip`。
 
 ### 方式二：在 Windows 本机打包

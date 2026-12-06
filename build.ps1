@@ -24,8 +24,16 @@ if (-not (Test-Path $Python)) {
 & $Pip install --upgrade pip
 & $Pip install -r requirements.txt pyinstaller
 
-# Ensure MediaPipe models are downloaded before bundling
-& $Python scripts\download_models.py
+# Verify bundled MediaPipe models are present in models\
+$RequiredModels = @(
+    "models\hand_landmarker.task",
+    "models\selfie_multiclass_256x256.tflite"
+)
+foreach ($Model in $RequiredModels) {
+    if (-not (Test-Path $Model)) {
+        throw "Missing required MediaPipe model file: $Model"
+    }
+}
 
 # Generate Windows .ico from resources\AppIcon.svg
 & $Python scripts\make_icon.py

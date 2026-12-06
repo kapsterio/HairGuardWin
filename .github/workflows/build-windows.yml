@@ -60,7 +60,8 @@ jobs:
             --add-data "models;models" `
             --add-data "resources;resources" `
             --collect-data mediapipe `
-            hairguard\app.py
+            --collect-binaries mediapipe `
+            main.py
 
       - name: Package HairGuard-Windows.zip
         shell: pwsh

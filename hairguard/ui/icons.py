@@ -9,11 +9,12 @@ from ..paths import resource_path
 
 
 def load_app_icon() -> QIcon:
-    svg_path = resource_path("AppIcon.svg")
-    if svg_path.is_file():
-        icon = QIcon(str(svg_path))
-        if not icon.isNull():
-            return icon
+    for name in ("AppIcon.ico", "AppIcon.svg"):
+        icon_path = resource_path(name)
+        if icon_path.is_file():
+            icon = QIcon(str(icon_path))
+            if not icon.isNull() and not icon.pixmap(32, 32).isNull():
+                return icon
     return make_tray_icon("monitoring")
 
 

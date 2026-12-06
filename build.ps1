@@ -4,12 +4,19 @@
 
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path ".venv")) {
-    python -m venv .venv
-}
-
 $Python = ".venv\Scripts\python.exe"
 $Pip = ".venv\Scripts\pip.exe"
+
+if (-not (Test-Path $Python)) {
+    if (Test-Path ".venv") {
+        Write-Host "Removing incompatible/incomplete .venv directory..." -ForegroundColor Yellow
+        Remove-Item -Recurse -Force ".venv"
+    }
+    python -m venv .venv
+    if (-not (Test-Path $Python)) {
+        throw "Failed to create Windows virtual environment (.venv\Scripts\python.exe not found). Please ensure Python 3.11 (64-bit / x64) is installed and added to PATH."
+    }
+}
 
 & $Pip install --upgrade pip
 & $Pip install -r requirements.txt pyinstaller
@@ -34,7 +41,8 @@ if (Test-Path "resources\AppIcon.ico") {
     --add-data "models;models" `
     --add-data "resources;resources" `
     --collect-data mediapipe `
-    hairguard\app.py
+    --collect-binaries mediapipe `
+    main.py
 
 Write-Host ""
 Write-Host "Build complete: dist\HairGuard\HairGuard.exe" -ForegroundColor Green

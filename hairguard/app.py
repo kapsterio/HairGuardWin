@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 import sys
+
+if not __package__:
+    # Support direct script execution (`python hairguard/app.py` or legacy PyInstaller entry).
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
 
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
-from .alert_manager import AlertManager
-from .app_state import AppState
-from .event_logger import EventLogger
-from .ui.icons import load_app_icon
-from .ui.main_window import MainWindow
-from .ui.tray_icon import HairGuardTrayIcon
+from hairguard.alert_manager import AlertManager
+from hairguard.app_state import AppState
+from hairguard.event_logger import EventLogger
+from hairguard.ui.icons import load_app_icon
+from hairguard.ui.main_window import MainWindow
+from hairguard.ui.tray_icon import HairGuardTrayIcon
 
 INSTANCE_SERVER_NAME = "HairGuardWinSingleInstance"
 

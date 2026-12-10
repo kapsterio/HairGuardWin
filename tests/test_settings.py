@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from hairguard.settings import DetectionSettings, Sensitivity, UserSettings
+from hairguard.settings import AlertMode, DetectionSettings, Sensitivity, UserSettings
 
 
 class TestSettings(unittest.TestCase):
@@ -25,11 +25,16 @@ class TestSettings(unittest.TestCase):
     def test_user_settings_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.json"
-            s = UserSettings(sensitivity=Sensitivity.HIGH, auto_save_screenshots=False)
+            s = UserSettings(
+                sensitivity=Sensitivity.HIGH,
+                alert_mode=AlertMode.GEIGER,
+                auto_save_screenshots=False,
+            )
             s.save(path)
 
             loaded = UserSettings.load(path)
             self.assertEqual(loaded.sensitivity, Sensitivity.HIGH)
+            self.assertEqual(loaded.alert_mode, AlertMode.GEIGER)
             self.assertFalse(loaded.auto_save_screenshots)
 
     def test_user_settings_invalid_json_defaults(self) -> None:
@@ -39,6 +44,7 @@ class TestSettings(unittest.TestCase):
 
             loaded = UserSettings.load(path)
             self.assertEqual(loaded.sensitivity, Sensitivity.MEDIUM)
+            self.assertEqual(loaded.alert_mode, AlertMode.GENTLE)
             self.assertTrue(loaded.auto_save_screenshots)
 
 

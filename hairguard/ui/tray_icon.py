@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from ..app_state import AppState
 from ..i18n import tr
-from ..settings import Sensitivity
+from ..settings import AlertMode, Sensitivity
 from ..state_machine import GuardState
 from .icons import make_tray_icon
 
@@ -61,6 +61,20 @@ class HairGuardTrayIcon(QSystemTrayIcon):
             self._sens_actions[level] = act
         self._menu.addMenu(sens_menu)
 
+        mode_menu = QMenu(tr("settings.alertMode.label"), self._menu)
+        self._mode_group = QActionGroup(mode_menu)
+        self._mode_group.setExclusive(True)
+        self._mode_actions: dict[AlertMode, QAction] = {}
+        for mode in AlertMode:
+            act = QAction(mode.display_name, mode_menu)
+            act.setCheckable(True)
+            act.setChecked(app_state.alert_mode == mode)
+            act.triggered.connect(lambda _=False, m=mode: app_state.set_alert_mode(m))
+            self._mode_group.addAction(act)
+            mode_menu.addAction(act)
+            self._mode_actions[mode] = act
+        self._menu.addMenu(mode_menu)
+
         self._auto_save_action = QAction(tr("settings.autoSave.title"), self._menu)
         self._auto_save_action.setCheckable(True)
         self._auto_save_action.setChecked(app_state.auto_save_screenshots)
@@ -83,6 +97,7 @@ class HairGuardTrayIcon(QSystemTrayIcon):
         app_state.monitoring_changed.connect(lambda _: self._refresh_state())
         app_state.guard_state_changed.connect(lambda _: self._refresh_state())
         app_state.sensitivity_changed.connect(self._sync_sensitivity)
+        app_state.alert_mode_changed.connect(self._sync_alert_mode)
         app_state.auto_save_changed.connect(self._sync_auto_save)
         app_state.camera_error_changed.connect(self._sync_camera_warning)
 
@@ -115,6 +130,11 @@ class HairGuardTrayIcon(QSystemTrayIcon):
 
     def _sync_sensitivity(self, level: Sensitivity) -> None:
         act = self._sens_actions.get(level)
+        if act is not None and not act.isChecked():
+            act.setChecked(True)
+
+    def _sync_alert_mode(self, mode: AlertMode) -> None:
+        act = self._mode_actions.get(mode)
         if act is not None and not act.isChecked():
             act.setChecked(True)
 

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from ..app_state import AppState
 from ..i18n import tr
-from ..settings import Sensitivity
+from ..settings import AlertMode, Sensitivity
 from ..state_machine import GuardState
 from .camera_widget import CameraWidget
 from .icons import load_app_icon, make_tab_icon
@@ -72,6 +72,25 @@ class _SettingsPopover(QFrame):
         divider.setStyleSheet("background-color: #3E3E46; max-height: 1px;")
         layout.addWidget(divider)
 
+        mode_title = QLabel(tr("settings.alertMode.header"))
+        mode_title.setStyleSheet("font-size: 13px; font-weight: 600; color: #F5F5F7;")
+        layout.addWidget(mode_title)
+
+        self._mode_radio_buttons: dict[AlertMode, QRadioButton] = {}
+        self._mode_btn_group = QButtonGroup(self)
+        for mode in AlertMode:
+            rb = QRadioButton(mode.display_name)
+            rb.setChecked(app_state.alert_mode == mode)
+            rb.toggled.connect(lambda checked, m=mode: self._on_mode_radio_toggled(checked, m))
+            self._mode_btn_group.addButton(rb)
+            self._mode_radio_buttons[mode] = rb
+            layout.addWidget(rb)
+
+        mode_divider = QFrame()
+        mode_divider.setFrameShape(QFrame.Shape.HLine)
+        mode_divider.setStyleSheet("background-color: #3E3E46; max-height: 1px;")
+        layout.addWidget(mode_divider)
+
         self._auto_save_cb = QCheckBox(tr("settings.autoSave.title"))
         self._auto_save_cb.setChecked(app_state.auto_save_screenshots)
         self._auto_save_cb.toggled.connect(app_state.set_auto_save_screenshots)
@@ -93,14 +112,26 @@ class _SettingsPopover(QFrame):
         layout.addWidget(privacy_label)
 
         app_state.sensitivity_changed.connect(self._sync_sensitivity)
+        app_state.alert_mode_changed.connect(self._sync_alert_mode)
         app_state.auto_save_changed.connect(self._sync_auto_save)
 
     def _on_radio_toggled(self, checked: bool, level: Sensitivity) -> None:
         if checked:
             self._app_state.set_sensitivity(level)
 
+    def _on_mode_radio_toggled(self, checked: bool, mode: AlertMode) -> None:
+        if checked:
+            self._app_state.set_alert_mode(mode)
+
     def _sync_sensitivity(self, level: Sensitivity) -> None:
         btn = self._radio_buttons.get(level)
+        if btn is not None and not btn.isChecked():
+            btn.blockSignals(True)
+            btn.setChecked(True)
+            btn.blockSignals(False)
+
+    def _sync_alert_mode(self, mode: AlertMode) -> None:
+        btn = self._mode_radio_buttons.get(mode)
         if btn is not None and not btn.isChecked():
             btn.blockSignals(True)
             btn.setChecked(True)

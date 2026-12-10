@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
 
+from .alert_manager import AlertManager
 from .camera_controller import CameraController
 from .screen_lock_observer import ScreenLockObserver
-from .settings import DetectionSettings, Sensitivity, UserSettings
+from .settings import AlertMode, DetectionSettings, Sensitivity, UserSettings
 from .state_machine import GuardState
 
 
@@ -14,6 +15,7 @@ class AppState(QObject):
     monitoring_changed = Signal(bool)
     guard_state_changed = Signal(object)  # GuardState
     sensitivity_changed = Signal(object)  # Sensitivity
+    alert_mode_changed = Signal(object)  # AlertMode
     auto_save_changed = Signal(bool)
     camera_error_changed = Signal(bool, str)
 
@@ -25,6 +27,7 @@ class AppState(QObject):
         self._camera_denied = False
         self._camera_error_message = ""
         self._monitoring_paused_by_lock = False
+        AlertManager.shared().set_mode(self._user_settings.alert_mode)
 
         self.camera = CameraController(
             settings=DetectionSettings.preset(self._user_settings.sensitivity),
@@ -66,6 +69,18 @@ class AppState(QObject):
         self.sensitivity_changed.emit(level)
 
     @property
+    def alert_mode(self) -> AlertMode:
+        return self._user_settings.alert_mode
+
+    def set_alert_mode(self, mode: AlertMode) -> None:
+        if mode == self._user_settings.alert_mode:
+            return
+        self._user_settings.alert_mode = mode
+        self._user_settings.save()
+        AlertManager.shared().set_mode(mode)
+        self.alert_mode_changed.emit(mode)
+
+    @property
     def auto_save_screenshots(self) -> bool:
         return self._user_settings.auto_save_screenshots
 
@@ -86,6 +101,7 @@ class AppState(QObject):
         self._is_monitoring = enabled
         if not enabled:
             self._current_state = GuardState.IDLE
+            AlertManager.shared().stop_pull_effects()
             self.guard_state_changed.emit(GuardState.IDLE)
         self.camera.set_monitoring(enabled)
         self.monitoring_changed.emit(enabled)
@@ -93,6 +109,8 @@ class AppState(QObject):
     def _on_guard_state_changed(self, state: GuardState) -> None:
         if state != self._current_state:
             self._current_state = state
+            if state == GuardState.IDLE:
+                AlertManager.shared().stop_pull_effects()
             self.guard_state_changed.emit(state)
 
     def _on_camera_error_changed(self, denied: bool, message: str) -> None:
@@ -113,5 +131,6 @@ class AppState(QObject):
         self.set_monitoring(True)
 
     def shutdown(self) -> None:
+        AlertManager.shared().stop_pull_effects()
         self.screen_lock_observer.stop()
         self.camera.shutdown()

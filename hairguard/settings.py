@@ -45,6 +45,28 @@ class Sensitivity(str, Enum):
         return cls.MEDIUM
 
 
+class AlertMode(str, Enum):
+    GENTLE = "gentle"
+    GEIGER = "geiger"
+
+    @property
+    def display_name(self) -> str:
+        return tr(
+            {
+                AlertMode.GENTLE: "alertMode.gentle",
+                AlertMode.GEIGER: "alertMode.geiger",
+            }[self]
+        )
+
+    @classmethod
+    def from_raw(cls, value: str | None) -> AlertMode:
+        if value is not None:
+            for member in cls:
+                if member.value == value:
+                    return member
+        return cls.GENTLE
+
+
 @dataclass(frozen=True)
 class DetectionSettings:
     pull_hold_time: float
@@ -90,6 +112,7 @@ class DetectionSettings:
 @dataclass
 class UserSettings:
     sensitivity: Sensitivity = Sensitivity.MEDIUM
+    alert_mode: AlertMode = AlertMode.GENTLE
     auto_save_screenshots: bool = True
 
     @classmethod
@@ -103,6 +126,7 @@ class UserSettings:
             return cls()
         return cls(
             sensitivity=Sensitivity.from_raw(data.get("sensitivity")),
+            alert_mode=AlertMode.from_raw(data.get("alert_mode")),
             auto_save_screenshots=bool(data.get("auto_save_screenshots", True)),
         )
 
@@ -111,6 +135,7 @@ class UserSettings:
         target.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "sensitivity": self.sensitivity.value,
+            "alert_mode": self.alert_mode.value,
             "auto_save_screenshots": self.auto_save_screenshots,
         }
         tmp_path = target.with_suffix(".tmp")

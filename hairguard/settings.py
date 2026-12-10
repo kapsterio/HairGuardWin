@@ -7,6 +7,7 @@ from enum import Enum
 import json
 from pathlib import Path
 
+from .i18n import tr
 from .paths import settings_file_path
 
 
@@ -17,19 +18,23 @@ class Sensitivity(str, Enum):
 
     @property
     def short_name(self) -> str:
-        return {
-            Sensitivity.LOW: "低",
-            Sensitivity.MEDIUM: "中",
-            Sensitivity.HIGH: "高",
-        }[self]
+        return tr(
+            {
+                Sensitivity.LOW: "sensitivity.low.short",
+                Sensitivity.MEDIUM: "sensitivity.medium.short",
+                Sensitivity.HIGH: "sensitivity.high.short",
+            }[self]
+        )
 
     @property
     def display_name(self) -> str:
-        return {
-            Sensitivity.LOW: "低（反应慢，误报少）",
-            Sensitivity.MEDIUM: "中（推荐）",
-            Sensitivity.HIGH: "高（反应快，误报可能增多）",
-        }[self]
+        return tr(
+            {
+                Sensitivity.LOW: "sensitivity.low.full",
+                Sensitivity.MEDIUM: "sensitivity.medium.full",
+                Sensitivity.HIGH: "sensitivity.high.full",
+            }[self]
+        )
 
     @classmethod
     def from_raw(cls, value: str | None) -> Sensitivity:

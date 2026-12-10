@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..event_logger import EventLogger
+from ..i18n import tr
 
 
 class _StatCard(QFrame):
@@ -156,7 +157,7 @@ class _TrendChartCanvas(QWidget):
                     )
 
         if total == 0:
-            badge_w, badge_h = 240.0, 58.0
+            badge_w, badge_h = min(320.0, max(240.0, plot.width() - 24.0)), 62.0
             badge = QRectF(
                 plot.center().x() - badge_w / 2.0,
                 plot.center().y() - badge_h / 2.0,
@@ -183,9 +184,9 @@ class _TrendChartCanvas(QWidget):
             msg_font.setPointSize(10)
             painter.setFont(msg_font)
             painter.drawText(
-                QRectF(badge.left(), badge.top() + 28, badge.width(), 22),
-                Qt.AlignmentFlag.AlignCenter,
-                "最近 14 天暂无记录，继续保持",
+                QRectF(badge.left() + 8, badge.top() + 28, badge.width() - 16, 26),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                tr("stats.emptyTrend"),
             )
 
         painter.end()
@@ -221,9 +222,10 @@ class StatsWidget(QWidget):
 
         cards_row = QHBoxLayout()
         cards_row.setSpacing(12)
-        self._today_count_card = _StatCard("今日拔毛次数", "#30D158", unit="次")
-        self._today_duration_card = _StatCard("今日累计时长", "#FF9F0A")
-        self._fourteen_day_card = _StatCard("近 14 天总计", "#0A84FF", unit="次")
+        count_unit = tr("stats.countUnit") or None
+        self._today_count_card = _StatCard(tr("stats.todayPulls"), "#30D158", unit=count_unit)
+        self._today_duration_card = _StatCard(tr("stats.todayDuration"), "#FF9F0A")
+        self._fourteen_day_card = _StatCard(tr("stats.fourteenDayTotal"), "#0A84FF", unit=count_unit)
         cards_row.addWidget(self._today_count_card, 1)
         cards_row.addWidget(self._today_duration_card, 1)
         cards_row.addWidget(self._fourteen_day_card, 1)
@@ -245,9 +247,9 @@ class StatsWidget(QWidget):
         trend_layout.setSpacing(14)
 
         trend_header = QHBoxLayout()
-        title = QLabel("最近 14 天趋势")
+        title = QLabel(tr("stats.trendTitle"))
         title.setStyleSheet("color: #F5F5F7; font-size: 14px; font-weight: 600;")
-        subtitle = QLabel("每日拔毛次数")
+        subtitle = QLabel(tr("stats.trendSubtitle"))
         subtitle.setStyleSheet("color: #8E8E93; font-size: 11px;")
         trend_header.addWidget(title)
         trend_header.addStretch()
@@ -274,9 +276,9 @@ class StatsWidget(QWidget):
         today_secs = sum(e.duration_sec for e in todays_pulls)
 
         if today_secs < 60.0:
-            duration_text = f"{int(round(today_secs))} 秒"
+            duration_text = tr("stats.durationSeconds", value=int(round(today_secs)))
         else:
-            duration_text = f"{today_secs / 60.0:.1f} 分钟"
+            duration_text = tr("stats.durationMinutes", value=today_secs / 60.0)
 
         buckets: dict[date, int] = {today - timedelta(days=offset): 0 for offset in range(13, -1, -1)}
         for event in events:

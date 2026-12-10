@@ -27,6 +27,7 @@ except Exception:  # pragma: no cover - optional fallback if QtMultimedia missin
 
 from .alert_manager import AlertManager
 from .event_logger import EventLogger
+from .i18n import tr
 from .pose_analyzer import FrameGeometry, PoseAnalyzer
 from .screenshot_service import PullScreenshotService
 from .settings import DetectionSettings
@@ -561,7 +562,7 @@ class CameraController(QObject):
                             self._camera_denied = True
                             self.camera_error_changed.emit(
                                 True,
-                                "无法打开摄像头，请检查摄像头连接或 Windows 隐私设置中的摄像头权限。",
+                                tr("camera.error.cannotOpen"),
                             )
                         self._wakeup.wait(timeout=2.0)
                         self._wakeup.clear()
@@ -594,7 +595,7 @@ class CameraController(QObject):
                             self._camera_denied = True
                             self.camera_error_changed.emit(
                                 True,
-                                "摄像头画面全黑或读取中断，正在尝试重新连接…",
+                                tr("camera.error.blackOrInterrupted"),
                             )
                     self._wakeup.wait(timeout=0.1)
                     self._wakeup.clear()

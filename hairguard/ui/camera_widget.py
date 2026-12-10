@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 from ..app_state import AppState
+from ..i18n import tr
 from ..overlay_renderer import (
     aspect_fit_rect,
     build_hair_mask_pixmap,
@@ -125,14 +126,12 @@ class CameraWidget(QWidget):
         if self._app_state.camera_denied:
             self._status_banner.setText(
                 self._app_state.camera_error_message
-                or "无法打开摄像头，请在 Windows 设置 > 隐私和安全性 > 摄像头 中开启权限。"
+                or tr("camera.error.permissionFallback")
             )
             self._status_banner.show()
         elif self._missing_models:
-            names = "、".join(self._missing_models)
-            self._status_banner.setText(
-                f"缺少检测模型文件（{names}）。\n请先运行 python scripts/download_models.py 下载模型后重启。"
-            )
+            names = tr("list.separator").join(self._missing_models)
+            self._status_banner.setText(tr("camera.error.missingModels", names=names))
             self._status_banner.show()
         else:
             self._status_banner.hide()

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app_state import AppState
+from ..i18n import format_date, tr
 from ..screenshot_service import PullScreenshot, PullScreenshotService
 
 
@@ -69,12 +70,10 @@ def _open_in_default_viewer(path: Path) -> None:
 
 def _format_day_header(day: date, today: date) -> str:
     if day == today:
-        return "今天"
+        return tr("screenshots.today")
     if day == today - timedelta(days=1):
-        return "昨天"
-    if day.year == today.year:
-        return f"{day.month}月{day.day}日"
-    return f"{day.year}年{day.month}月{day.day}日"
+        return tr("screenshots.yesterday")
+    return format_date(day, include_year=(day.year != today.year))
 
 
 class _ThumbnailCard(QFrame):
@@ -116,7 +115,7 @@ class _ThumbnailCard(QFrame):
             )
             self._img_label.setPixmap(scaled)
         else:
-            self._img_label.setText("无法加载")
+            self._img_label.setText(tr("screenshots.loadFailed"))
             self._img_label.setStyleSheet(
                 "background-color: #111113; color: #8E8E93; border-radius: 6px; font-size: 11px;"
             )
@@ -131,7 +130,7 @@ class _ThumbnailCard(QFrame):
         self._delete_btn = QPushButton("×", self)
         self._delete_btn.setFixedSize(20, 20)
         self._delete_btn.move(self.width() - 26, 8)
-        self._delete_btn.setToolTip("删除截图")
+        self._delete_btn.setToolTip(tr("screenshots.deleteTooltip"))
         self._delete_btn.setStyleSheet(
             """
             QPushButton {
@@ -209,9 +208,9 @@ class _ThumbnailCard(QFrame):
 
     def _show_context_menu(self, pos: QPoint) -> None:
         menu = QMenu(self)
-        open_act = QAction("打开查看", self)
+        open_act = QAction(tr("screenshots.openViewer"), self)
         open_act.triggered.connect(lambda: _open_in_default_viewer(self.item.path))
-        del_act = QAction("删除", self)
+        del_act = QAction(tr("screenshots.delete"), self)
         del_act.triggered.connect(lambda: self.delete_requested.emit(self.item))
         menu.addAction(open_act)
         menu.addSeparator()
@@ -307,15 +306,15 @@ class ScreenshotsWidget(QWidget):
         bar_layout.addWidget(self._count_label)
         bar_layout.addStretch()
 
-        self._select_all_btn = self._make_bar_button("全选")
+        self._select_all_btn = self._make_bar_button(tr("screenshots.selectAll"))
         self._select_all_btn.clicked.connect(self._toggle_select_all)
         bar_layout.addWidget(self._select_all_btn)
 
-        self._delete_selected_btn = self._make_bar_button("删除所选", danger=True)
+        self._delete_selected_btn = self._make_bar_button(tr("screenshots.deleteSelected"), danger=True)
         self._delete_selected_btn.clicked.connect(self._delete_selected)
         bar_layout.addWidget(self._delete_selected_btn)
 
-        self._select_mode_btn = self._make_bar_button("选择")
+        self._select_mode_btn = self._make_bar_button(tr("screenshots.select"))
         self._select_mode_btn.clicked.connect(self._toggle_select_mode)
         bar_layout.addWidget(self._select_mode_btn)
 
@@ -326,7 +325,7 @@ class ScreenshotsWidget(QWidget):
         empty_layout = QVBoxLayout(self._empty_widget)
         empty_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_layout.setSpacing(8)
-        empty_title = QLabel("暂无截图")
+        empty_title = QLabel(tr("screenshots.empty.title"))
         empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_title.setStyleSheet("color: #F5F5F7; font-size: 16px; font-weight: 600;")
         self._empty_desc = QLabel("")
@@ -391,9 +390,9 @@ class ScreenshotsWidget(QWidget):
 
     def _update_empty_text(self) -> None:
         if self._app_state.auto_save_screenshots:
-            self._empty_desc.setText("检测到抓头发时会自动保存")
+            self._empty_desc.setText(tr("screenshots.empty.autoSaveOn"))
         else:
-            self._empty_desc.setText("已关闭自动保存截图，可在设置中开启")
+            self._empty_desc.setText(tr("screenshots.empty.autoSaveOff"))
 
     def refresh(self) -> None:
         items = self._store.screenshots
@@ -436,7 +435,9 @@ class ScreenshotsWidget(QWidget):
             sec_layout.setContentsMargins(0, 0, 0, 0)
             sec_layout.setSpacing(10)
 
-            header = QLabel(f"{_format_day_header(day, today)}（{len(day_items)}）")
+            header = QLabel(
+                tr("screenshots.dayHeader", day=_format_day_header(day, today), count=len(day_items))
+            )
             header.setStyleSheet("color: #F5F5F7; font-size: 13px; font-weight: 600;")
             sec_layout.addWidget(header)
 
@@ -472,15 +473,19 @@ class ScreenshotsWidget(QWidget):
         selected = len(self._selected_paths)
 
         if self._is_selecting:
-            self._count_label.setText(f"已选 {selected} / {total} 张")
-            self._select_mode_btn.setText("完成")
+            self._count_label.setText(tr("screenshots.selectedCount", selected=selected, total=total))
+            self._select_mode_btn.setText(tr("screenshots.done"))
             self._select_all_btn.show()
-            self._select_all_btn.setText("取消全选" if selected == total and total > 0 else "全选")
+            self._select_all_btn.setText(
+                tr("screenshots.deselectAll")
+                if selected == total and total > 0
+                else tr("screenshots.selectAll")
+            )
             self._delete_selected_btn.show()
             self._delete_selected_btn.setEnabled(selected > 0)
         else:
-            self._count_label.setText(f"共 {total} 张截图（自动保留 14 天）")
-            self._select_mode_btn.setText("选择")
+            self._count_label.setText(tr("screenshots.totalCount", total=total))
+            self._select_mode_btn.setText(tr("screenshots.select"))
             self._select_all_btn.hide()
             self._delete_selected_btn.hide()
 
@@ -512,18 +517,18 @@ class ScreenshotsWidget(QWidget):
             _open_in_default_viewer(item.path)
 
     def _on_single_delete(self, item: PullScreenshot) -> None:
-        self._confirm_and_delete([item], "确定删除这张截图吗？")
+        self._confirm_and_delete([item], tr("screenshots.confirmDeleteSingle"))
 
     def _delete_selected(self) -> None:
         targets = [s for s in self._store.screenshots if s.path in self._selected_paths]
         if not targets:
             return
-        self._confirm_and_delete(targets, f"确定删除选中的 {len(targets)} 张截图吗？")
+        self._confirm_and_delete(targets, tr("screenshots.confirmDeleteMultiple", count=len(targets)))
 
     def _confirm_and_delete(self, items: list[PullScreenshot], message: str) -> None:
         reply = QMessageBox.question(
             self,
-            "删除截图",
+            tr("screenshots.confirmDeleteTitle"),
             message,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,

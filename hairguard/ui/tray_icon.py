@@ -8,6 +8,7 @@ from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from ..app_state import AppState
+from ..i18n import tr
 from ..settings import Sensitivity
 from ..state_machine import GuardState
 from .icons import make_tray_icon
@@ -32,12 +33,12 @@ class HairGuardTrayIcon(QSystemTrayIcon):
         }
 
         self._menu = QMenu()
-        self._toggle_action = QAction("开始监测", self._menu)
+        self._toggle_action = QAction(tr("monitoring.start"), self._menu)
         self._toggle_action.triggered.connect(app_state.toggle_monitoring)
         self._menu.addAction(self._toggle_action)
 
         self._camera_warning_action = QAction(
-            "摄像头权限被拒绝，请在系统设置 > 隐私和安全性 > 摄像头 中开启",
+            tr("tray.cameraDenied"),
             self._menu,
         )
         self._camera_warning_action.setEnabled(False)
@@ -46,7 +47,7 @@ class HairGuardTrayIcon(QSystemTrayIcon):
 
         self._menu.addSeparator()
 
-        sens_menu = QMenu("灵敏度", self._menu)
+        sens_menu = QMenu(tr("settings.sensitivity.label"), self._menu)
         self._sens_group = QActionGroup(sens_menu)
         self._sens_group.setExclusive(True)
         self._sens_actions: dict[Sensitivity, QAction] = {}
@@ -60,19 +61,19 @@ class HairGuardTrayIcon(QSystemTrayIcon):
             self._sens_actions[level] = act
         self._menu.addMenu(sens_menu)
 
-        self._auto_save_action = QAction("自动保存截图", self._menu)
+        self._auto_save_action = QAction(tr("settings.autoSave.title"), self._menu)
         self._auto_save_action.setCheckable(True)
         self._auto_save_action.setChecked(app_state.auto_save_screenshots)
         self._auto_save_action.triggered.connect(app_state.set_auto_save_screenshots)
         self._menu.addAction(self._auto_save_action)
 
-        open_action = QAction("打开窗口", self._menu)
+        open_action = QAction(tr("tray.openWindow"), self._menu)
         open_action.triggered.connect(on_open_window)
         self._menu.addAction(open_action)
 
         self._menu.addSeparator()
 
-        quit_action = QAction("退出", self._menu)
+        quit_action = QAction(tr("tray.quit"), self._menu)
         quit_action.triggered.connect(on_quit)
         self._menu.addAction(quit_action)
 
@@ -101,16 +102,16 @@ class HairGuardTrayIcon(QSystemTrayIcon):
     def _refresh_state(self) -> None:
         if not self._app_state.is_monitoring:
             self.setIcon(self._icons["paused"])
-            self.setToolTip("HairGuard — 已暂停")
-            self._toggle_action.setText("开始监测")
+            self.setToolTip(tr("tray.tooltip.paused"))
+            self._toggle_action.setText(tr("monitoring.start"))
         elif self._app_state.current_state == GuardState.PULLING:
             self.setIcon(self._icons["pulling"])
-            self.setToolTip("HairGuard — 检测到正在抓头发")
-            self._toggle_action.setText("暂停监测")
+            self.setToolTip(tr("tray.tooltip.pulling"))
+            self._toggle_action.setText(tr("monitoring.pause"))
         else:
             self.setIcon(self._icons["monitoring"])
-            self.setToolTip("HairGuard — 正在监测")
-            self._toggle_action.setText("暂停监测")
+            self.setToolTip(tr("tray.tooltip.monitoring"))
+            self._toggle_action.setText(tr("monitoring.pause"))
 
     def _sync_sensitivity(self, level: Sensitivity) -> None:
         act = self._sens_actions.get(level)

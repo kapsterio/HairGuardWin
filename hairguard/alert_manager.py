@@ -8,6 +8,7 @@ from typing import Callable
 
 from PySide6.QtWidgets import QApplication
 
+from .i18n import tr
 from .ui.screen_flash_overlay import FlashIntensity, ScreenFlashOverlay
 
 
@@ -35,7 +36,7 @@ class AlertManager:
     def fire_pull_alert(self) -> None:
         self._play_sound()
         ScreenFlashOverlay.shared().flash(intensity=FlashIntensity.STRONG)
-        self._notify("正在抓头发", "放下手，深呼吸一下～")
+        self._notify(tr("alert.pull.title"), tr("alert.pull.body"))
 
     def _play_sound(self) -> None:
         if sys.platform == "win32":

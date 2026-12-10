@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..app_state import AppState
+from ..i18n import tr
 from ..settings import Sensitivity
 from ..state_machine import GuardState
 from .camera_widget import CameraWidget
@@ -33,7 +34,7 @@ class _SettingsPopover(QFrame):
     def __init__(self, app_state: AppState, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self._app_state = app_state
-        self.setFixedWidth(256)
+        self.setFixedWidth(292)
         self.setObjectName("SettingsPopover")
         self.setStyleSheet(
             """
@@ -52,7 +53,7 @@ class _SettingsPopover(QFrame):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        sens_title = QLabel("检测灵敏度")
+        sens_title = QLabel(tr("settings.sensitivity.header"))
         sens_title.setStyleSheet("font-size: 13px; font-weight: 600; color: #F5F5F7;")
         layout.addWidget(sens_title)
 
@@ -71,14 +72,25 @@ class _SettingsPopover(QFrame):
         divider.setStyleSheet("background-color: #3E3E46; max-height: 1px;")
         layout.addWidget(divider)
 
-        self._auto_save_cb = QCheckBox("自动保存截图")
+        self._auto_save_cb = QCheckBox(tr("settings.autoSave.title"))
         self._auto_save_cb.setChecked(app_state.auto_save_screenshots)
         self._auto_save_cb.toggled.connect(app_state.set_auto_save_screenshots)
         layout.addWidget(self._auto_save_cb)
 
-        hint = QLabel("检测到抓头发时自动抓拍（保留 14 天）")
+        hint = QLabel(tr("settings.autoSave.subtitle"))
+        hint.setWordWrap(True)
         hint.setStyleSheet("color: #9A9AA2; font-size: 11px;")
         layout.addWidget(hint)
+
+        privacy_divider = QFrame()
+        privacy_divider.setFrameShape(QFrame.Shape.HLine)
+        privacy_divider.setStyleSheet("background-color: #3E3E46; max-height: 1px;")
+        layout.addWidget(privacy_divider)
+
+        privacy_label = QLabel(f"🔒  {tr('settings.privacyNotice')}")
+        privacy_label.setWordWrap(True)
+        privacy_label.setStyleSheet("color: #9A9AA2; font-size: 11px;")
+        layout.addWidget(privacy_label)
 
         app_state.sensitivity_changed.connect(self._sync_sensitivity)
         app_state.auto_save_changed.connect(self._sync_auto_save)
@@ -180,7 +192,7 @@ class MainWindow(QMainWindow):
         self._settings_btn = QPushButton(right_box)
         self._settings_btn.setFixedSize(36, 28)
         self._settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._settings_btn.setToolTip("设置")
+        self._settings_btn.setToolTip(tr("settings.title"))
         self._settings_btn.setIcon(make_tab_icon("gear", "#E5E5EA", 18))
         self._settings_btn.setIconSize(QSize(18, 18))
         self._settings_btn.setStyleSheet(
@@ -224,9 +236,9 @@ class MainWindow(QMainWindow):
         layout.setSpacing(2)
 
         tabs = [
-            (self.TAB_CAMERA, "camera", "实时画面"),
-            (self.TAB_STATS, "stats", "统计"),
-            (self.TAB_SCREENSHOTS, "screenshots", "截图"),
+            (self.TAB_CAMERA, "camera", tr("tab.camera")),
+            (self.TAB_STATS, "stats", tr("tab.stats")),
+            (self.TAB_SCREENSHOTS, "screenshots", tr("tab.screenshots")),
         ]
         for idx, (tab_id, icon_kind, tooltip) in enumerate(tabs):
             if idx > 0:
@@ -275,17 +287,17 @@ class MainWindow(QMainWindow):
             bg = "#FF4740"
             border = "none"
             icon_kind = "play"
-            tooltip = "开始监测"
+            tooltip = tr("monitoring.start")
         elif state == GuardState.PULLING:
             bg = "#FF3833"
             border = "1.5px solid rgba(255, 255, 255, 90)"
             icon_kind = "pause"
-            tooltip = "暂停监测"
+            tooltip = tr("monitoring.pause")
         else:
             bg = "#30BD5C"
             border = "1.5px solid rgba(255, 255, 255, 90)"
             icon_kind = "pause"
-            tooltip = "暂停监测"
+            tooltip = tr("monitoring.pause")
 
         self._monitor_btn.setToolTip(tooltip)
         self._monitor_btn.setIcon(make_tab_icon(icon_kind, "#FFFFFF", 20))

@@ -8,8 +8,8 @@ import math
 import random
 import sys
 
-from PySide6.QtCore import QPointF, QPropertyAnimation, QRectF, QTimer, Qt
-from PySide6.QtGui import QBrush, QColor, QGuiApplication, QPainter, QPen, QRadialGradient
+from PySide6.QtCore import QPoint, QPointF, QPropertyAnimation, QRectF, QTimer, Qt
+from PySide6.QtGui import QBrush, QColor, QGuiApplication, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 
@@ -128,8 +128,103 @@ class ScreenFlashOverlay(QWidget):
         painter.end()
 
 
+class _RadiationTextureBank:
+    """Shared pre-rendered vignette and tileable grain QPixmaps for Geiger mode.
+
+    Generated once on first use and reused across all screens so per-frame
+    painting performs only 2–3 C++ pixmap blits instead of thousands of Python
+    `QPainter.drawRect` calls.
+    """
+
+    TILE_SIZE = 384
+    VIGNETTE_SIZE = 256
+    FRAME_COUNT = 6
+    _shared: _RadiationTextureBank | None = None
+
+    def __init__(self) -> None:
+        rng = random.Random(0x524144494154494F)
+        self.vignette = self._make_vignette(self.VIGNETTE_SIZE)
+        self.base_tiles = [
+            self._make_grain_tile(self.TILE_SIZE, 165, 0.12, 0.42, 0.04, rng)
+            for _ in range(self.FRAME_COUNT)
+        ]
+        self.dense_tiles = [
+            self._make_grain_tile(self.TILE_SIZE, 410, 0.24, 0.46, 0.09, rng)
+            for _ in range(self.FRAME_COUNT)
+        ]
+
+    @classmethod
+    def shared(cls) -> _RadiationTextureBank:
+        if cls._shared is None:
+            cls._shared = cls()
+        return cls._shared
+
+    @staticmethod
+    def _make_vignette(size: int) -> QPixmap:
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        center = QPointF(size * 0.5, size * 0.5)
+        radius = math.hypot(size, size) * 0.55
+        grad = QRadialGradient(center, radius)
+        grad.setColorAt(0.25, QColor(26, 217, 56, 13))
+        grad.setColorAt(1.0, QColor(15, 184, 41, 76))
+        painter.fillRect(0, 0, size, size, QBrush(grad))
+        painter.end()
+        return pm
+
+    @staticmethod
+    def _make_grain_tile(
+        size: int,
+        particle_count: int,
+        hot_chance: float,
+        bright_chance: float,
+        streak_chance: float,
+        rng: random.Random,
+    ) -> QPixmap:
+        pm = QPixmap(size, size)
+        pm.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        painter.setPen(Qt.PenStyle.NoPen)
+
+        dim_color = QColor(31, 199, 56, 158)
+        bright_color = QColor(71, 255, 87, 224)
+        hot_color = QColor(199, 255, 189, 245)
+        bright_thresh = hot_chance + bright_chance
+        rand = rng.random
+
+        for _ in range(particle_count):
+            x = rand() * size
+            y = rand() * size
+            kind = rand()
+            size_roll = rand()
+            if size_roll < streak_chance:
+                w = 4.0 + 5.0 * rand()
+                h = 1.5 + 1.5 * rand()
+            elif size_roll < 0.72:
+                s = 1.5 + 1.5 * rand()
+                w = s
+                h = s
+            else:
+                s = 2.5 + 2.5 * rand()
+                w = s
+                h = s
+
+            if kind < hot_chance:
+                painter.setBrush(hot_color)
+            elif kind < bright_thresh:
+                painter.setBrush(bright_color)
+            else:
+                painter.setBrush(dim_color)
+            painter.drawRect(QRectF(x, y, w, h))
+
+        painter.end()
+        return pm
+
+
 class _RadiationScreenWindow(QWidget):
-    """Per-screen click-through canvas rendering full-screen green radiation snow."""
+    """Per-screen click-through canvas compositing pre-rendered green radiation snow."""
 
     def __init__(self) -> None:
         super().__init__(None)
@@ -145,6 +240,8 @@ class _RadiationScreenWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._intensity = 0.0
         self._rng = random.Random()
+        self._base_idx = 0
+        self._dense_idx = 0
 
     def set_intensity(self, value: float) -> None:
         self._intensity = max(0.0, min(1.0, value))
@@ -177,71 +274,37 @@ class _RadiationScreenWindow(QWidget):
         if width <= 0 or height <= 0:
             return
 
+        bank = _RadiationTextureBank.shared()
+        tile_size = bank.TILE_SIZE
+        rect = self.rect()
+
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
 
-        # 1. Subtle radioactive green wash + edge vignette
-        center = QPointF(width * 0.5, height * 0.5)
-        radius = math.hypot(width, height) * 0.55
-        grad = QRadialGradient(center, radius)
-        grad.setColorAt(0.25, QColor(26, 217, 56, int(255 * 0.015 * t * t)))
-        grad.setColorAt(1.0, QColor(15, 184, 41, int(255 * (0.05 + 0.24 * (t ** 1.15)))))
-        painter.fillRect(self.rect(), QBrush(grad))
+        # 1. Pre-rendered radial green wash + edge vignette (1 scaled pixmap blit)
+        painter.setOpacity(0.22 + 0.78 * (t ** 1.15))
+        painter.drawPixmap(rect, bank.vignette)
 
-        # 2. Full-screen flickering green radiation snow particles
-        area_scale = max(0.5, min(2.2, (width * height) / (1440.0 * 900.0)))
-        total_count = int((120.0 + 1950.0 * (t ** 1.25)) * area_scale)
-        hot_thresh = 0.06 + 0.18 * t
-        bright_thresh = hot_thresh + 0.36 + 0.12 * t
-        streak_chance = 0.02 + 0.07 * t
+        # 2. Base tiled radiation grain (1 C++ drawTiledPixmap call)
+        self._base_idx = (self._base_idx + 1 + self._rng.randrange(2)) % bank.FRAME_COUNT
+        painter.setOpacity(0.45 + 0.55 * t)
+        painter.drawTiledPixmap(
+            rect,
+            bank.base_tiles[self._base_idx],
+            QPoint(self._rng.randrange(tile_size), self._rng.randrange(tile_size)),
+        )
 
-        dim_color = QColor(31, 199, 56, int(255 * (0.28 + 0.36 * t)))
-        bright_color = QColor(71, 255, 87, int(255 * (0.45 + 0.45 * t)))
-        hot_color = QColor(199, 255, 189, int(255 * (0.60 + 0.38 * t)))
+        # 3. Dense tiled radiation grain fading in as pull duration climbs
+        dense_t = max(0.0, (t - 0.12) / 0.88)
+        if dense_t > 0.01:
+            self._dense_idx = (self._dense_idx + 1 + self._rng.randrange(2)) % bank.FRAME_COUNT
+            painter.setOpacity(dense_t ** 1.25)
+            painter.drawTiledPixmap(
+                rect,
+                bank.dense_tiles[self._dense_idx],
+                QPoint(self._rng.randrange(tile_size), self._rng.randrange(tile_size)),
+            )
 
-        dim_rects: list[QRectF] = []
-        bright_rects: list[QRectF] = []
-        hot_rects: list[QRectF] = []
-        rand = self._rng.random
-
-        for _ in range(total_count):
-            x = rand() * width
-            y = rand() * height
-            kind = rand()
-            size_roll = rand()
-            if size_roll < streak_chance:
-                w = 4.0 + 5.0 * rand() * (0.5 + 0.5 * t)
-                h = 1.5 + 1.5 * rand()
-            elif size_roll < 0.72:
-                s = 1.5 + 1.5 * rand()
-                w = s
-                h = s
-            else:
-                s = 2.5 + 2.5 * rand() * (0.6 + 0.4 * t)
-                w = s
-                h = s
-
-            rect = QRectF(x, y, w, h)
-            if kind < hot_thresh:
-                hot_rects.append(rect)
-            elif kind < bright_thresh:
-                bright_rects.append(rect)
-            else:
-                dim_rects.append(rect)
-
-        painter.setPen(Qt.PenStyle.NoPen)
-        if dim_rects:
-            painter.setBrush(dim_color)
-            for r in dim_rects:
-                painter.drawRect(r)
-        if bright_rects:
-            painter.setBrush(bright_color)
-            for r in bright_rects:
-                painter.drawRect(r)
-        if hot_rects:
-            painter.setBrush(hot_color)
-            for r in hot_rects:
-                painter.drawRect(r)
         painter.end()
 
 
@@ -255,7 +318,7 @@ class RadiationSnowOverlay:
         self._is_active = False
         self._intensity = 0.0
         self._timer = QTimer()
-        self._timer.setInterval(42)  # ~24 FPS while active
+        self._timer.setInterval(50)  # 20 FPS while active
         self._timer.timeout.connect(self._on_tick)
 
     @classmethod

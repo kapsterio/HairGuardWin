@@ -18,45 +18,98 @@ from .ui.screen_flash_overlay import FlashIntensity, RadiationSnowOverlay, Scree
 
 
 class _GeigerVoice:
-    __slots__ = (
-        "sample",
-        "length",
-        "head_len",
-        "amp",
-        "polarity",
-        "f_low1",
-        "f_low2",
-        "f_hi1",
-        "f_hi2",
-        "f_hi3",
-        "f_hi4",
-        "gain_l",
-        "gain_r",
-        "phase_r",
-    )
+    __slots__ = ("click_idx", "sample", "length", "gain_l", "gain_r", "swap")
 
-    def __init__(self, sr: int, master_gain: float, rng: random.Random) -> None:
+    def __init__(
+        self,
+        click_idx: int,
+        length: int,
+        gain_l: float,
+        gain_r: float,
+        swap: bool,
+    ) -> None:
+        self.click_idx = click_idx
         self.sample = 0
-        head_sec = 0.0040 + 0.0018 * rng.random()
-        total_sec = 0.026 + 0.005 * rng.random()
-        self.head_len = int(sr * head_sec)
-        self.length = int(sr * total_sec)
-        self.amp = (0.82 + 0.18 * rng.random()) * master_gain
-        self.polarity = 1.0 if rng.random() < 0.5 else -1.0
+        self.length = length
+        self.gain_l = gain_l
+        self.gain_r = gain_r
+        self.swap = swap
 
-        jitter = 0.96 + 0.08 * rng.random()
-        self.f_low1 = (365.0 + 35.0 * rng.random()) * jitter
-        self.f_low2 = (420.0 + 45.0 * rng.random()) * jitter
-        self.f_hi1 = (2380.0 + 120.0 * rng.random()) * jitter
-        self.f_hi2 = (2780.0 + 140.0 * rng.random()) * jitter
-        self.f_hi3 = (3060.0 + 110.0 * rng.random()) * jitter
-        self.f_hi4 = (3240.0 + 160.0 * rng.random()) * jitter
 
-        pan = (rng.random() * 2.0 - 1.0) * 0.28
-        angle = (pan + 1.0) * (math.pi / 4.0)
-        self.gain_l = math.cos(angle)
-        self.gain_r = math.sin(angle)
-        self.phase_r = (rng.random() * 2.0 - 1.0) * 0.45
+class _ClickBank:
+    """Pre-synthesized pool of varied stereo Geiger click waveforms."""
+
+    def __init__(self, sample_rate: int, count: int = 16) -> None:
+        self.sample_rate = sample_rate
+        self.count = count
+        self.left: list[np.ndarray] = []
+        self.right: list[np.ndarray] = []
+
+        rng = random.Random(0x474D545542453031)
+        sr = float(sample_rate)
+        two_pi = 2.0 * math.pi
+
+        for _ in range(count):
+            head_sec = 0.0040 + 0.0018 * rng.random()
+            total_sec = 0.026 + 0.005 * rng.random()
+            length = max(1, int(sr * total_sec))
+            head_t = head_sec
+            total_t = length / sr
+            tail_span = max(0.001, total_t - head_t)
+            polarity = 1.0 if rng.random() < 0.5 else -1.0
+
+            jitter = 0.96 + 0.08 * rng.random()
+            f_low1 = (365.0 + 35.0 * rng.random()) * jitter
+            f_low2 = (420.0 + 45.0 * rng.random()) * jitter
+            f_hi1 = (2380.0 + 120.0 * rng.random()) * jitter
+            f_hi2 = (2780.0 + 140.0 * rng.random()) * jitter
+            f_hi3 = (3060.0 + 110.0 * rng.random()) * jitter
+            f_hi4 = (3240.0 + 160.0 * rng.random()) * jitter
+            phase_r = (rng.random() * 2.0 - 1.0) * 0.45
+
+            t = np.arange(length, dtype=np.float64) / sr
+            in_head = t < head_t
+            rise = np.minimum(1.0, t / 0.00022)
+            fall = np.where(
+                t > head_t * 0.65,
+                np.maximum(0.0, 1.0 - (t - head_t * 0.65) / (head_t * 0.35)),
+                1.0,
+            )
+            head_env = np.where(in_head, rise * (0.25 + 0.75 * fall), 0.0)
+
+            tail_prog = np.clip((t - head_t) / tail_span, 0.0, 1.0)
+            taper = np.where(
+                tail_prog > 0.72,
+                np.maximum(0.0, 1.0 - (tail_prog - 0.72) / 0.28),
+                1.0 - 0.18 * tail_prog,
+            )
+            tail_env = np.where(in_head, 0.24 * rise, 0.22 * taper)
+
+            wt = two_pi * t
+            low_l = 0.55 * np.sin(f_low1 * wt) + 0.45 * np.sin(f_low2 * wt)
+            low_r = 0.55 * np.sin(f_low1 * wt + phase_r * 0.35) + 0.45 * np.sin(
+                f_low2 * wt - phase_r * 0.25
+            )
+            hi_l = (
+                0.22 * np.sin(f_hi1 * wt)
+                + 0.28 * np.sin(f_hi2 * wt)
+                + 0.26 * np.sin(f_hi3 * wt)
+                + 0.24 * np.sin(f_hi4 * wt)
+            )
+            hi_r = (
+                0.22 * np.sin(f_hi1 * wt + phase_r)
+                + 0.28 * np.sin(f_hi2 * wt - phase_r * 0.8)
+                + 0.26 * np.sin(f_hi3 * wt + phase_r * 0.6)
+                + 0.24 * np.sin(f_hi4 * wt - phase_r * 0.5)
+            )
+
+            crack_l = np.tanh((1.85 * hi_l + 0.90 * low_l * polarity) * 2.2) * head_env
+            crack_r = np.tanh((1.85 * hi_r + 0.90 * low_r * polarity) * 2.2) * head_env
+            body_l = (0.72 * low_l + 0.38 * hi_l) * tail_env
+            body_r = (0.72 * low_r + 0.38 * hi_r) * tail_env
+
+            self.left.append((crack_l + body_l).astype(np.float32))
+            self.right.append((crack_r + body_r).astype(np.float32))
 
 
 class _GeigerAudioEngine:
@@ -64,17 +117,20 @@ class _GeigerAudioEngine:
 
     Matches the acoustic model of HairGuardMac/iOS (2.4–3.4 kHz piezo crack +
     360–460 Hz hollow casing resonance, 28 ms two-stage envelope, cluster bursts
-    escalating with intensity). Runs only while pulling (0% idle CPU).
+    escalating with intensity). Pre-synthesizes 16 varied stereo click buffers
+    once per hardware sample rate so playback only does fast NumPy slice adds.
     """
 
-    SAMPLE_RATE = 44_100
-    CHUNK_FRAMES = 1764  # 40 ms stereo Int16 chunks
+    DEFAULT_SAMPLE_RATE = 48_000
 
     def __init__(self) -> None:
         self._sink = None
         self._io = None
         self._running = False
         self._intensity = 0.0
+        self._sample_rate = self.DEFAULT_SAMPLE_RATE
+        self._chunk_frames = int(self.DEFAULT_SAMPLE_RATE * 0.04)
+        self._bank: _ClickBank | None = None
         self._rng = random.Random()
         self._voices: list[_GeigerVoice] = []
         self._samples_until_next = 0
@@ -96,23 +152,34 @@ class _GeigerAudioEngine:
         if device.isNull():
             return
 
+        preferred_sr = device.preferredFormat().sampleRate()
+        sr = preferred_sr if preferred_sr > 0 else self.DEFAULT_SAMPLE_RATE
         fmt = QAudioFormat()
-        fmt.setSampleRate(self.SAMPLE_RATE)
+        fmt.setSampleRate(sr)
         fmt.setChannelCount(2)
         fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if not device.isFormatSupported(fmt):
+            sr = 44_100
+            fmt.setSampleRate(sr)
 
+        chunk_frames = max(512, int(sr * 0.04))
         try:
             sink = QAudioSink(device, fmt)
-            sink.setBufferSize(self.CHUNK_FRAMES * 4 * 4)
+            sink.setBufferSize(chunk_frames * 4 * 4)
             io = sink.start()
         except Exception:
             return
 
+        if self._bank is None or self._bank.sample_rate != sr:
+            self._bank = _ClickBank(sr)
+
+        self._sample_rate = sr
+        self._chunk_frames = chunk_frames
         self._sink = sink
         self._io = io
         self._running = True
         self._voices.clear()
-        self._samples_until_next = int(self.SAMPLE_RATE * 0.012)
+        self._samples_until_next = int(sr * 0.012)
         self._burst_remaining = 0
         self._pump_audio()
         self._pump_timer.start()
@@ -137,33 +204,52 @@ class _GeigerAudioEngine:
     def _pump_audio(self) -> None:
         if not self._running or self._sink is None or self._io is None:
             return
-        bytes_per_chunk = self.CHUNK_FRAMES * 4  # 2 channels * 2 bytes
+        bytes_per_chunk = self._chunk_frames * 4  # 2 channels * 2 bytes
         try:
             free = self._sink.bytesFree()
         except Exception:
             self.stop()
             return
         while free >= bytes_per_chunk:
-            pcm_bytes = self._render_chunk(self.CHUNK_FRAMES)
+            pcm_bytes = self._render_chunk(self._chunk_frames)
             written = self._io.write(pcm_bytes)
             if written <= 0:
                 break
             free -= written
 
+    def _make_voice(self, bank: _ClickBank, master_gain: float) -> _GeigerVoice:
+        rng = self._rng
+        idx = rng.randrange(bank.count)
+        amp = (0.82 + 0.18 * rng.random()) * master_gain
+        pan = (rng.random() * 2.0 - 1.0) * 0.28
+        angle = (pan + 1.0) * (math.pi / 4.0)
+        sign = 1.0 if rng.random() < 0.5 else -1.0
+        return _GeigerVoice(
+            click_idx=idx,
+            length=len(bank.left[idx]),
+            gain_l=float(amp * math.cos(angle) * sign),
+            gain_r=float(amp * math.sin(angle) * sign),
+            swap=rng.random() < 0.5,
+        )
+
     def _render_chunk(self, num_frames: int) -> bytes:
-        sr = self.SAMPLE_RATE
+        bank = self._bank
+        if bank is None:
+            return bytes(num_frames * 4)
+
+        sr = self._sample_rate
         intensity = self._intensity
         base_rate = 6.0 + 28.0 * (intensity ** 1.25)
         master_gain = 0.78 + 0.20 * intensity
         min_dead = int(sr * 0.012)
 
-        out_l = np.zeros(num_frames, dtype=np.float64)
-        out_r = np.zeros(num_frames, dtype=np.float64)
+        out_l = np.zeros(num_frames, dtype=np.float32)
+        out_r = np.zeros(num_frames, dtype=np.float32)
 
         # Render existing active voices into this chunk first
         next_voices: list[_GeigerVoice] = []
         for voice in self._voices:
-            self._mix_voice(voice, 0, num_frames, out_l, out_r)
+            self._mix_voice(bank, voice, 0, num_frames, out_l, out_r)
             if voice.sample < voice.length:
                 next_voices.append(voice)
         self._voices = next_voices
@@ -171,8 +257,8 @@ class _GeigerAudioEngine:
         # Schedule new clicks arriving inside this chunk
         pos = self._samples_until_next
         while pos < num_frames:
-            voice = _GeigerVoice(sr, master_gain, self._rng)
-            self._mix_voice(voice, pos, num_frames - pos, out_l, out_r)
+            voice = self._make_voice(bank, master_gain)
+            self._mix_voice(bank, voice, pos, num_frames - pos, out_l, out_r)
             if voice.sample < voice.length and len(self._voices) < 6:
                 self._voices.append(voice)
 
@@ -189,15 +275,22 @@ class _GeigerAudioEngine:
 
         self._samples_until_next = pos - num_frames
 
-        out_l = np.tanh(out_l * 0.95)
-        out_r = np.tanh(out_r * 0.95)
+        # Fast Padé soft-clip matching tanh(x * 0.95)
+        xl = np.clip(out_l * np.float32(0.95), np.float32(-3.0), np.float32(3.0))
+        xr = np.clip(out_r * np.float32(0.95), np.float32(-3.0), np.float32(3.0))
+        xl2 = xl * xl
+        xr2 = xr * xr
+        out_l = xl * (np.float32(27.0) + xl2) / (np.float32(27.0) + np.float32(9.0) * xl2)
+        out_r = xr * (np.float32(27.0) + xr2) / (np.float32(27.0) + np.float32(9.0) * xr2)
+
         interleaved = np.empty(num_frames * 2, dtype=np.int16)
-        interleaved[0::2] = np.clip(out_l * 32767.0, -32767.0, 32767.0).astype(np.int16)
-        interleaved[1::2] = np.clip(out_r * 32767.0, -32767.0, 32767.0).astype(np.int16)
+        interleaved[0::2] = np.clip(out_l * np.float32(32767.0), -32767.0, 32767.0).astype(np.int16)
+        interleaved[1::2] = np.clip(out_r * np.float32(32767.0), -32767.0, 32767.0).astype(np.int16)
         return interleaved.tobytes()
 
     def _mix_voice(
         self,
+        bank: _ClickBank,
         v: _GeigerVoice,
         dst_start: int,
         avail: int,
@@ -209,53 +302,18 @@ class _GeigerAudioEngine:
         if count <= 0:
             return
 
-        sr = float(self.SAMPLE_RATE)
-        idx = np.arange(v.sample, v.sample + count, dtype=np.float64)
-        t = idx / sr
-        head_t = v.head_len / sr
-        total_t = v.length / sr
-        tail_span = max(0.001, total_t - head_t)
-
-        in_head = t < head_t
-        rise = np.minimum(1.0, t / 0.00022)
-        fall = np.where(t > head_t * 0.65, np.maximum(0.0, 1.0 - (t - head_t * 0.65) / (head_t * 0.35)), 1.0)
-        head_env = np.where(in_head, rise * (0.25 + 0.75 * fall), 0.0)
-
-        tail_prog = np.clip((t - head_t) / tail_span, 0.0, 1.0)
-        taper = np.where(
-            tail_prog > 0.72,
-            np.maximum(0.0, 1.0 - (tail_prog - 0.72) / 0.28),
-            1.0 - 0.18 * tail_prog,
-        )
-        tail_env = np.where(in_head, 0.24 * rise, 0.22 * taper)
-
-        two_pi_t = (2.0 * math.pi) * t
-        low_l = 0.55 * np.sin(v.f_low1 * two_pi_t) + 0.45 * np.sin(v.f_low2 * two_pi_t)
-        low_r = 0.55 * np.sin(v.f_low1 * two_pi_t + v.phase_r * 0.35) + 0.45 * np.sin(
-            v.f_low2 * two_pi_t - v.phase_r * 0.25
-        )
-        hi_l = (
-            0.22 * np.sin(v.f_hi1 * two_pi_t)
-            + 0.28 * np.sin(v.f_hi2 * two_pi_t)
-            + 0.26 * np.sin(v.f_hi3 * two_pi_t)
-            + 0.24 * np.sin(v.f_hi4 * two_pi_t)
-        )
-        hi_r = (
-            0.22 * np.sin(v.f_hi1 * two_pi_t + v.phase_r)
-            + 0.28 * np.sin(v.f_hi2 * two_pi_t - v.phase_r * 0.8)
-            + 0.26 * np.sin(v.f_hi3 * two_pi_t + v.phase_r * 0.6)
-            + 0.24 * np.sin(v.f_hi4 * two_pi_t - v.phase_r * 0.5)
-        )
-
-        crack_l = np.tanh((1.85 * hi_l + 0.90 * low_l * v.polarity) * 2.2) * head_env
-        crack_r = np.tanh((1.85 * hi_r + 0.90 * low_r * v.polarity) * 2.2) * head_env
-        body_l = (0.72 * low_l + 0.38 * hi_l) * tail_env
-        body_r = (0.72 * low_r + 0.38 * hi_r) * tail_env
-
-        end = dst_start + count
-        out_l[dst_start:end] += (crack_l + body_l) * (v.amp * v.gain_l)
-        out_r[dst_start:end] += (crack_r + body_r) * (v.amp * v.gain_r)
-        v.sample += count
+        src_start = v.sample
+        src_end = src_start + count
+        dst_end = dst_start + count
+        src_l = bank.left[v.click_idx][src_start:src_end]
+        src_r = bank.right[v.click_idx][src_start:src_end]
+        if v.swap:
+            out_l[dst_start:dst_end] += src_r * np.float32(v.gain_l)
+            out_r[dst_start:dst_end] += src_l * np.float32(v.gain_r)
+        else:
+            out_l[dst_start:dst_end] += src_l * np.float32(v.gain_l)
+            out_r[dst_start:dst_end] += src_r * np.float32(v.gain_r)
+        v.sample = src_end
 
 
 class AlertManager:
